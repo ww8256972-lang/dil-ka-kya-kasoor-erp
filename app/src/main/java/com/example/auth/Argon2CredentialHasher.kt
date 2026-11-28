@@ -55,55 +55,78 @@ object Argon2CredentialHasher {
         saltHex: String = generateHexSalt32(),
         iterations: Int = WEB_PARITY_PBKDF2_ITERATIONS
     ): Pbkdf2HexDigest {
-        val cleanSaltHex = saltHex.trim().lowercase().let {
-            if (it.length >= 32 && it.length % 2 == 0) it else generateHexSalt32()
+        try {
+            val cleanSaltHex = saltHex.trim().lowercase().let {
+                if (it.length >= 32 && it.length % 2 == 0) it else generateHexSalt32()
+            }
+            val saltBytes = cleanSaltHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            val spec = PBEKeySpec(passwordChars, saltBytes, iterations, LEGACY_PBKDF2_BITS)
+            val skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            val hashBytes = skf.generateSecret(spec).encoded
+            spec.clearPassword()
+            val computedHex = hashBytes.joinToString("") { "%02x".format(it) }
+            java.util.Arrays.fill(hashBytes, 0.toByte())
+            verifiedDigestCache[computeCacheKey(passwordChars, computedHex)] = true
+            return Pbkdf2HexDigest(
+                hashHex = computedHex,
+                saltHex = cleanSaltHex,
+                iterations = iterations
+            )
+        } finally {
+            java.util.Arrays.fill(passwordChars, '\u0000')
         }
-        val saltBytes = cleanSaltHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-        val spec = PBEKeySpec(passwordChars, saltBytes, iterations, LEGACY_PBKDF2_BITS)
-        val skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val hashBytes = skf.generateSecret(spec).encoded
-        spec.clearPassword()
-        val computedHex = hashBytes.joinToString("") { "%02x".format(it) }
-        verifiedDigestCache[computeCacheKey(passwordChars, computedHex)] = true
-        return Pbkdf2HexDigest(
-            hashHex = computedHex,
-            saltHex = cleanSaltHex,
-            iterations = iterations
-        )
+    }
+
+    private fun charArrayToUtf8(chars: CharArray): ByteArray {
+        val cb = java.nio.CharBuffer.wrap(chars)
+        val bb = Charsets.UTF_8.encode(cb)
+        val bytes = ByteArray(bb.remaining())
+        bb.get(bytes)
+        return bytes
     }
 
     private fun computeCacheKey(passwordChars: CharArray, storedEncodedHash: String): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        md.update(String(passwordChars).toByteArray(Charsets.UTF_8))
-        md.update(0x7C.toByte())
-        md.update(storedEncodedHash.toByteArray(Charsets.UTF_8))
-        return md.digest().joinToString("") { "%02x".format(it) }
+        val passBytes = charArrayToUtf8(passwordChars)
+        try {
+            val md = MessageDigest.getInstance("SHA-256")
+            md.update(passBytes)
+            md.update(0x7C.toByte())
+            md.update(storedEncodedHash.toByteArray(Charsets.UTF_8))
+            return md.digest().joinToString("") { "%02x".format(it) }
+        } finally {
+            java.util.Arrays.fill(passBytes, 0.toByte())
+        }
     }
 
     fun hashPasswordArgon2id(
         passwordChars: CharArray,
         saltBytes: ByteArray = generateSaltBytes()
     ): Argon2Digest {
-        val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
-            .withVersion(Argon2Parameters.ARGON2_VERSION_13)
-            .withMemoryAsKB(MEMORY_KB)
-            .withIterations(ITERATIONS)
-            .withParallelism(PARALLELISM)
-            .withSalt(saltBytes)
-            .build()
+        try {
+            val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
+                .withVersion(Argon2Parameters.ARGON2_VERSION_13)
+                .withMemoryAsKB(MEMORY_KB)
+                .withIterations(ITERATIONS)
+                .withParallelism(PARALLELISM)
+                .withSalt(saltBytes)
+                .build()
 
-        val generator = Argon2BytesGenerator()
-        generator.init(params)
+            val generator = Argon2BytesGenerator()
+            generator.init(params)
 
-        val output = ByteArray(HASH_LENGTH_BYTES)
-        generator.generateBytes(passwordChars, output)
-        params.clear()
+            val output = ByteArray(HASH_LENGTH_BYTES)
+            generator.generateBytes(passwordChars, output)
+            params.clear()
 
-        val saltB64 = urlSafeBase64.encode(saltBytes)
-        val hashB64 = urlSafeBase64.encode(output)
-        val formatted = "\$argon2id\$v=19\$m=$MEMORY_KB,t=$ITERATIONS,p=$PARALLELISM\$$saltB64\$$hashB64"
-        verifiedDigestCache[computeCacheKey(passwordChars, formatted)] = true
-        return Argon2Digest(encodedHash = formatted, saltBase64 = saltB64)
+            val saltB64 = urlSafeBase64.encode(saltBytes)
+            val hashB64 = urlSafeBase64.encode(output)
+            java.util.Arrays.fill(output, 0.toByte())
+            val formatted = "\$argon2id\$v=19\$m=$MEMORY_KB,t=$ITERATIONS,p=$PARALLELISM\$$saltB64\$$hashB64"
+            verifiedDigestCache[computeCacheKey(passwordChars, formatted)] = true
+            return Argon2Digest(encodedHash = formatted, saltBase64 = saltB64)
+        } finally {
+            java.util.Arrays.fill(passwordChars, '\u0000')
+        }
     }
 
     fun verifyPasswordConstantTime(
@@ -111,75 +134,102 @@ object Argon2CredentialHasher {
         storedEncodedHash: String,
         legacySaltHex: String = ""
     ): Boolean {
+        if (passwordChars.isEmpty() || storedEncodedHash.isBlank()) {
+            java.util.Arrays.fill(passwordChars, '\u0000')
+            return false
+        }
         val cacheKey = computeCacheKey(passwordChars, storedEncodedHash)
-        verifiedDigestCache[cacheKey]?.let { return it }
-
-        if (storedEncodedHash.startsWith("\$argon2id\$")) {
-            val parts = storedEncodedHash.split('$').filter { it.isNotBlank() }
-            if (parts.size < 5) return false
-
-            val paramPart = parts[2]
-            val paramMap = paramPart.split(',').associate {
-                val kv = it.split('=')
-                kv[0] to kv.getOrElse(1) { "0" }.toIntOrNull()
-            }
-            val memoryKb = paramMap["m"] ?: MEMORY_KB
-            val iterations = paramMap["t"] ?: ITERATIONS
-            val parallelism = paramMap["p"] ?: PARALLELISM
-
-            val saltBytes = runCatching {
-                urlSafeBase64.decode(parts[3])
-            }.getOrNull() ?: return false
-            val expectedHashBytes = runCatching {
-                urlSafeBase64.decode(parts[4])
-            }.getOrNull() ?: return false
-
-            val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
-                .withVersion(Argon2Parameters.ARGON2_VERSION_13)
-                .withMemoryAsKB(memoryKb)
-                .withIterations(iterations)
-                .withParallelism(parallelism)
-                .withSalt(saltBytes)
-                .build()
-
-            val generator = Argon2BytesGenerator()
-            generator.init(params)
-            val candidateHashBytes = ByteArray(expectedHashBytes.size)
-            generator.generateBytes(passwordChars, candidateHashBytes)
-            params.clear()
-
-            val matched = MessageDigest.isEqual(expectedHashBytes, candidateHashBytes)
-            verifiedDigestCache[cacheKey] = matched
-            return matched
+        verifiedDigestCache[cacheKey]?.let {
+            java.util.Arrays.fill(passwordChars, '\u0000')
+            return it
         }
 
-        // PBKDF2-HMAC-SHA256 verification path (12,000-iteration Web/Mobile parity + 65,536-iteration legacy)
-        if (legacySaltHex.isNotBlank() && storedEncodedHash.length == 64) {
-            val matched = runCatching {
-                val saltBytes = legacySaltHex.trim().chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-                val skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-                val targetBytes = storedEncodedHash.lowercase().toByteArray(Charsets.UTF_8)
+        try {
+            if (storedEncodedHash.startsWith("\$argon2id\$")) {
+                val parts = storedEncodedHash.split('$').filter { it.isNotBlank() }
+                if (parts.size < 5) return false
 
-                val spec12k = PBEKeySpec(passwordChars, saltBytes, WEB_PARITY_PBKDF2_ITERATIONS, LEGACY_PBKDF2_BITS)
-                val hash12kHex = skf.generateSecret(spec12k).encoded.joinToString("") { "%02x".format(it) }
-                spec12k.clearPassword()
-                val match12k = MessageDigest.isEqual(targetBytes, hash12kHex.toByteArray(Charsets.UTF_8))
-                if (match12k) {
-                    true
-                } else {
-                    val spec65k = PBEKeySpec(passwordChars, saltBytes, LEGACY_PBKDF2_ITERATIONS, LEGACY_PBKDF2_BITS)
-                    val hash65kHex = skf.generateSecret(spec65k).encoded.joinToString("") { "%02x".format(it) }
-                    spec65k.clearPassword()
-                    MessageDigest.isEqual(targetBytes, hash65kHex.toByteArray(Charsets.UTF_8))
+                val paramPart = parts[2]
+                val paramMap = paramPart.split(',').associate {
+                    val kv = it.split('=')
+                    kv[0] to kv.getOrElse(1) { "0" }.toIntOrNull()
                 }
-            }.getOrDefault(false)
-            verifiedDigestCache[cacheKey] = matched
-            return matched
-        }
+                val memoryKb = paramMap["m"] ?: MEMORY_KB
+                val iterations = paramMap["t"] ?: ITERATIONS
+                val parallelism = paramMap["p"] ?: PARALLELISM
 
-        return false
+                val saltBytes = runCatching {
+                    urlSafeBase64.decode(parts[3])
+                }.getOrNull() ?: return false
+                if (saltBytes.size < 8) return false
+
+                val expectedHashBytes = runCatching {
+                    urlSafeBase64.decode(parts[4])
+                }.getOrNull() ?: return false
+                if (expectedHashBytes.size < 16) return false
+
+                val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
+                    .withVersion(Argon2Parameters.ARGON2_VERSION_13)
+                    .withMemoryAsKB(memoryKb)
+                    .withIterations(iterations)
+                    .withParallelism(parallelism)
+                    .withSalt(saltBytes)
+                    .build()
+
+                val generator = Argon2BytesGenerator()
+                generator.init(params)
+                val candidateHashBytes = ByteArray(expectedHashBytes.size)
+                generator.generateBytes(passwordChars, candidateHashBytes)
+                params.clear()
+
+                val matched = MessageDigest.isEqual(expectedHashBytes, candidateHashBytes)
+                java.util.Arrays.fill(candidateHashBytes, 0.toByte())
+                verifiedDigestCache[cacheKey] = matched
+                return matched
+            }
+
+            // PBKDF2-HMAC-SHA256 verification path (12,000-iteration Web/Mobile parity + 65,536-iteration legacy)
+            if (legacySaltHex.isNotBlank() && storedEncodedHash.length == 64) {
+                val matched = runCatching {
+                    val saltBytes = legacySaltHex.trim().chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                    if (saltBytes.size < 8) return@runCatching false
+                    val skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                    val targetBytes = storedEncodedHash.lowercase().toByteArray(Charsets.UTF_8)
+
+                    val spec12k = PBEKeySpec(passwordChars, saltBytes, WEB_PARITY_PBKDF2_ITERATIONS, LEGACY_PBKDF2_BITS)
+                    val secret12k = skf.generateSecret(spec12k)
+                    val hash12kBytes = secret12k.encoded
+                    val hash12kHex = hash12kBytes.joinToString("") { "%02x".format(it) }
+                    spec12k.clearPassword()
+                    java.util.Arrays.fill(hash12kBytes, 0.toByte())
+
+                    val match12k = MessageDigest.isEqual(targetBytes, hash12kHex.toByteArray(Charsets.UTF_8))
+                    if (match12k) {
+                        true
+                    } else {
+                        val spec65k = PBEKeySpec(passwordChars, saltBytes, LEGACY_PBKDF2_ITERATIONS, LEGACY_PBKDF2_BITS)
+                        val secret65k = skf.generateSecret(spec65k)
+                        val hash65kBytes = secret65k.encoded
+                        val hash65kHex = hash65kBytes.joinToString("") { "%02x".format(it) }
+                        spec65k.clearPassword()
+                        java.util.Arrays.fill(hash65kBytes, 0.toByte())
+                        MessageDigest.isEqual(targetBytes, hash65kHex.toByteArray(Charsets.UTF_8))
+                    }
+                }.getOrDefault(false)
+                verifiedDigestCache[cacheKey] = matched
+                return matched
+            }
+
+            return false
+        } finally {
+            java.util.Arrays.fill(passwordChars, '\u0000')
+        }
     }
 
     fun isArgon2idFormat(storedHash: String): Boolean =
         storedHash.startsWith("\$argon2id\$")
+
+    fun clearCacheForTests() {
+        verifiedDigestCache.clear()
+    }
 }

@@ -178,7 +178,7 @@ class DpopVerifier(
 
         val ecJwk = (header.jwk as? ECKey) ?: throw Denied(401, "DPoP missing EC jwk")
         val thumbprint = ecJwk.computeThumbprint().toString()
-        if (!expectedJkt.isNullOrBlank() && thumbprint != expectedJkt) {
+        if (!expectedJkt.isNullOrBlank() && !constantTimeEquals(thumbprint, expectedJkt)) {
             throw Denied(401, "DPoP key mismatch with token cnf.jkt")
         }
 
@@ -205,11 +205,18 @@ class DpopVerifier(
                 MessageDigest.getInstance("SHA-256").digest(accessToken.toByteArray(Charsets.UTF_8)),
             )
             val actualAth = claims.getStringClaim("ath") ?: throw Denied(401, "DPoP missing ath")
-            if (actualAth != expectedAth) throw Denied(401, "DPoP ath mismatch")
+            if (!constantTimeEquals(actualAth, expectedAth)) throw Denied(401, "DPoP ath mismatch")
         }
 
         return thumbprint
     }
+}
+
+internal fun constantTimeEquals(a: String, b: String): Boolean {
+    val ab = a.toByteArray(Charsets.UTF_8)
+    val bb = b.toByteArray(Charsets.UTF_8)
+    if (ab.size != bb.size) return false
+    return MessageDigest.isEqual(ab, bb)
 }
 
 class RiskEngine {

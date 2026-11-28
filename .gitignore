@@ -10,6 +10,8 @@
 /.idea/assetWizardSettings.xml
 .DS_Store
 /build
+**/build/
+app/src/main/cpp/tests/*_test
 /captures
 .externalNativeBuild
 .cxx

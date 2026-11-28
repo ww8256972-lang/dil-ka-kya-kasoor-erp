@@ -107,6 +107,33 @@ object EnterpriseInputUploadValidator {
     }
 
     /**
+     * Validates actual file content magic bytes against allowed image types.
+     * Rejects spoofed MIME/extension where bytes don't match a real JPEG/PNG/WebP image.
+     */
+    fun validateImageMagicBytes(data: ByteArray): UploadValidationResult {
+        if (data.isEmpty()) {
+            return UploadValidationResult(valid = false, sanitizedName = "", reason = "Empty file content.")
+        }
+        val type = detectImageTypeFromMagic(data)
+            ?: return UploadValidationResult(valid = false, sanitizedName = "", reason = "Content magic bytes do not match a valid JPEG/PNG/WebP image.")
+        return UploadValidationResult(valid = true, sanitizedName = "", reason = "Magic bytes verified: $type")
+    }
+
+    /** Returns detected image type from magic bytes, or null. */
+    fun detectImageTypeFromMagic(data: ByteArray): String? {
+        if (data.size < 4) return null
+        // JPEG: FF D8 FF
+        if (data[0] == 0xFF.toByte() && data[1] == 0xD8.toByte() && data[2] == 0xFF.toByte()) return "image/jpeg"
+        // PNG: 89 50 4E 47 0D 0A 1A 0A
+        if (data.size >= 8 && data[0] == 0x89.toByte() && data[1] == 0x50.toByte() && data[2] == 0x4E.toByte() && data[3] == 0x47.toByte() &&
+            data[4] == 0x0D.toByte() && data[5] == 0x0A.toByte() && data[6] == 0x1A.toByte() && data[7] == 0x0A.toByte()) return "image/png"
+        // WebP: RIFF....WEBP
+        if (data.size >= 12 && data[0] == 'R'.code.toByte() && data[1] == 'I'.code.toByte() && data[2] == 'F'.code.toByte() && data[3] == 'F'.code.toByte() &&
+            data[8] == 'W'.code.toByte() && data[9] == 'E'.code.toByte() && data[10] == 'B'.code.toByte() && data[11] == 'P'.code.toByte()) return "image/webp"
+        return null
+    }
+
+    /**
      * Validates a portrait photo URI (`data:image/...;base64,...`, `content://...`, `https://...`, or empty).
      */
     fun validatePhotoOrAttachmentUri(rawUri: String): UploadValidationResult {

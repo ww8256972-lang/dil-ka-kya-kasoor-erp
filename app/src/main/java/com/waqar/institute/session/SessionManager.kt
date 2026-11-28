@@ -39,7 +39,6 @@ object SessionManager {
 
     private const val TAG = "SessionManager"
     private const val ENCRYPTED_PREFS_NAME = "wci_encrypted_session_store"
-    private const val FALLBACK_PREFS_NAME = "wci_session_fallback_prefs"
     private const val KEY_ACTIVE_TOKEN = "active_session_token"
     private const val KEY_ACTIVE_USER = "active_username"
     private const val KEY_ACTIVE_UID = "active_uid"
@@ -64,21 +63,7 @@ object SessionManager {
     private var inMemoryUsername: String? = null
 
     private fun openEncryptedPrefs(context: Context): SharedPreferences {
-        val appCtx = context.applicationContext
-        return runCatching {
-            val masterKey = MasterKey.Builder(appCtx)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            EncryptedSharedPreferences.create(
-                appCtx,
-                ENCRYPTED_PREFS_NAME,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        }.getOrElse {
-            appCtx.getSharedPreferences(FALLBACK_PREFS_NAME, Context.MODE_PRIVATE)
-        }
+        return com.example.security.HardwareKeystoreVault.openEncryptedPreferences(context)
     }
 
     fun getLocalSessionToken(context: Context): String {

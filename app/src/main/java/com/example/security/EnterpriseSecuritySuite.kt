@@ -467,7 +467,7 @@ object HardwareKeystoreVault {
         }.getOrElse { err ->
             isEncryptedPrefsActive = false
             Log.e("HardwareKeystoreVault", "EncryptedSharedPreferences unavailable: ${err.localizedMessage}")
-            appCtx.getSharedPreferences(ENCRYPTED_PREFS_NAME, Context.MODE_PRIVATE)
+            throw SecurityException("EncryptedSharedPreferences unavailable; refusing plaintext fallback.", err)
         }
     }
 

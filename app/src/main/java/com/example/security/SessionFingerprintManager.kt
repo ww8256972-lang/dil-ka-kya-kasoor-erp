@@ -23,6 +23,8 @@ import javax.crypto.spec.SecretKeySpec
  * + `Keystore Installation Key`). If a session token or credential payload is copied to another
  * device or replayed with an altered role claim, the HMAC-SHA256 fingerprint check rejects it.
  */
+const val DEFAULT_SESSION_TTL_MS = 24L * 3600L * 1000L // 24 hours
+
 data class BoundSessionEnvelope(
     val uid: String,
     val username: String,
@@ -30,6 +32,8 @@ data class BoundSessionEnvelope(
     val linkedEntityId: String,
     val deviceFingerprintHash: String,
     val issuedAtEpochMs: Long,
+    val expiryEpochMs: Long = issuedAtEpochMs + DEFAULT_SESSION_TTL_MS,
+    val nonce: String = java.util.UUID.randomUUID().toString(),
     val hmacSeal: String
 )
 
@@ -38,6 +42,9 @@ object SessionFingerprintManager {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val HMAC_KEY_ALIAS = "wci_session_envelope_hmac_v2"
     private const val FALLBACK_SECRET_PREF_KEY = "wci_session_install_hmac_seed_v2"
+
+    private val consumedNonces = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val revokedTokens = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     @Volatile
     private var inMemoryFallbackKey: SecretKey? = null
@@ -75,11 +82,24 @@ object SessionFingerprintManager {
         uid: String,
         username: String,
         roleKey: String,
-        linkedEntityId: String
+        linkedEntityId: String,
+        ttlMs: Long = DEFAULT_SESSION_TTL_MS,
+        nonce: String = java.util.UUID.randomUUID().toString()
     ): BoundSessionEnvelope {
         val deviceFp = computeDeviceHardwareFingerprint(context)
         val nowMs = System.currentTimeMillis()
-        val seal = computeEnvelopeHmac(context, uid, username, roleKey, linkedEntityId, deviceFp, nowMs)
+        val expiryMs = nowMs + ttlMs
+        val seal = computeEnvelopeHmac(
+            context = context,
+            uid = uid,
+            username = username,
+            roleKey = roleKey,
+            linkedEntityId = linkedEntityId,
+            deviceFp = deviceFp,
+            issuedAtEpochMs = nowMs,
+            expiryEpochMs = expiryMs,
+            nonce = nonce
+        )
         return BoundSessionEnvelope(
             uid = uid,
             username = username,
@@ -87,20 +107,46 @@ object SessionFingerprintManager {
             linkedEntityId = linkedEntityId,
             deviceFingerprintHash = deviceFp,
             issuedAtEpochMs = nowMs,
+            expiryEpochMs = expiryMs,
+            nonce = nonce,
             hmacSeal = seal
         )
     }
 
     /**
      * Verifies that the session envelope has not been tampered with, replayed on a different
-     * physical device, or escalated to another role (e.g., `student` -> `admin`).
+     * physical device, expired, replayed with a consumed nonce, or escalated to another role (e.g., `student` -> `admin`).
      */
     fun verifySessionEnvelope(
         context: Context,
         envelope: BoundSessionEnvelope,
-        expectedRoleKey: String
+        expectedRoleKey: String,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        rejectReplay: Boolean = true
     ): Boolean {
+        // 1. Role match: fail closed on role tampering / escalation
         if (!envelope.roleKey.equals(expectedRoleKey, ignoreCase = true)) return false
+
+        // 2. Expiration and clock drift verification
+        if (nowEpochMs > envelope.expiryEpochMs || envelope.issuedAtEpochMs > (nowEpochMs + 60_000L)) {
+            return false
+        }
+
+        // 3. Revocation check
+        if (revokedTokens.containsKey(envelope.nonce) || revokedTokens.containsKey(envelope.uid)) {
+            return false
+        }
+
+        // 4. Nonce replay protection
+        if (rejectReplay) {
+            if (envelope.nonce.isBlank()) return false
+            val prev = consumedNonces.putIfAbsent(envelope.nonce, nowEpochMs)
+            if (prev != null) {
+                return false // REPLAYED NONCE - reject
+            }
+        }
+
+        // 5. Device fingerprint match
         val currentDeviceFp = computeDeviceHardwareFingerprint(context)
         if (!MessageDigest.isEqual(
                 currentDeviceFp.toByteArray(Charsets.UTF_8),
@@ -109,6 +155,8 @@ object SessionFingerprintManager {
         ) {
             return false
         }
+
+        // 6. HMAC seal verification
         val expectedSeal = computeEnvelopeHmac(
             context = context,
             uid = envelope.uid,
@@ -116,12 +164,25 @@ object SessionFingerprintManager {
             roleKey = envelope.roleKey,
             linkedEntityId = envelope.linkedEntityId,
             deviceFp = envelope.deviceFingerprintHash,
-            issuedAtEpochMs = envelope.issuedAtEpochMs
+            issuedAtEpochMs = envelope.issuedAtEpochMs,
+            expiryEpochMs = envelope.expiryEpochMs,
+            nonce = envelope.nonce
         )
         return MessageDigest.isEqual(
             expectedSeal.toByteArray(Charsets.UTF_8),
             envelope.hmacSeal.toByteArray(Charsets.UTF_8)
         )
+    }
+
+    fun revokeSession(nonceOrUid: String) {
+        if (nonceOrUid.isNotBlank()) {
+            revokedTokens[nonceOrUid] = System.currentTimeMillis()
+        }
+    }
+
+    fun clearReplayCacheForTests() {
+        consumedNonces.clear()
+        revokedTokens.clear()
     }
 
     private fun getOrCreateSigningKey(context: Context): SecretKey {
@@ -161,16 +222,19 @@ object SessionFingerprintManager {
         }
     }
 
-    private fun computeEnvelopeHmac(
+    fun computeEnvelopeHmac(
         context: Context,
         uid: String,
         username: String,
         roleKey: String,
         linkedEntityId: String,
         deviceFp: String,
-        issuedAtEpochMs: Long
+        issuedAtEpochMs: Long,
+        expiryEpochMs: Long = issuedAtEpochMs + DEFAULT_SESSION_TTL_MS,
+        nonce: String = ""
     ): String {
-        val payload = "$uid|$username|${roleKey.lowercase()}|$linkedEntityId|$deviceFp|$issuedAtEpochMs"
+        val canonicalRole = roleKey.trim().lowercase()
+        val payload = "$canonicalRole|$uid|$username|$linkedEntityId|$deviceFp|$issuedAtEpochMs|$expiryEpochMs|$nonce"
         val mac = Mac.getInstance(SEAL_ALGO)
         mac.init(getOrCreateSigningKey(context))
         return mac.doFinal(payload.toByteArray(Charsets.UTF_8))

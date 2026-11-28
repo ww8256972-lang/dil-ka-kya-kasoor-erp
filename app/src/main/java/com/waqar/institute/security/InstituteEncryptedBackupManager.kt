@@ -23,17 +23,18 @@ import javax.crypto.spec.SecretKeySpec
 object InstituteEncryptedBackupManager {
 
     private const val HEADER_MAGIC = "WCI_ENC_V1"
-    private const val PBKDF2_ITERATIONS = 120_000
+    const val PBKDF2_ITERATIONS = 210_000
+    const val LEGACY_PBKDF2_ITERATIONS = 120_000
     private const val SALT_LEN = 16
     private const val IV_LEN = 12
     private const val GCM_TAG_BITS = 128
 
-    fun encryptFullBackupPayload(jsonPayload: String, passphrase: String): ByteArray {
-        require(passphrase.length >= 6) { "Backup passphrase must be at least 6 characters." }
+    fun encryptFullBackupPayload(jsonPayload: String, passphraseChars: CharArray): ByteArray {
+        require(passphraseChars.size >= 6) { "Backup passphrase must be at least 6 characters." }
         val rng = SecureRandom()
         val salt = ByteArray(SALT_LEN).also { rng.nextBytes(it) }
         val iv = ByteArray(IV_LEN).also { rng.nextBytes(it) }
-        val keyBytes = deriveAes256Key(passphrase, salt)
+        val keyBytes = deriveAes256Key(passphraseChars, salt, PBKDF2_ITERATIONS)
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
@@ -48,10 +49,16 @@ object InstituteEncryptedBackupManager {
             }
         } finally {
             keyBytes.fill(0)
+            java.util.Arrays.fill(passphraseChars, '\u0000')
         }
     }
 
-    fun decryptFullBackupPayload(encryptedBytes: ByteArray, passphrase: String): String {
+    fun encryptFullBackupPayload(jsonPayload: String, passphrase: String): ByteArray {
+        val chars = passphrase.toCharArray()
+        return encryptFullBackupPayload(jsonPayload, chars)
+    }
+
+    fun decryptFullBackupPayload(encryptedBytes: ByteArray, passphraseChars: CharArray): String {
         val magicBytes = HEADER_MAGIC.toByteArray(Charsets.US_ASCII)
         val minSize = magicBytes.size + SALT_LEN + IV_LEN + 16
         require(encryptedBytes.size >= minSize) { "Invalid or corrupted .wci backup file." }
@@ -64,15 +71,38 @@ object InstituteEncryptedBackupManager {
         val iv = encryptedBytes.copyOfRange(pos, pos + IV_LEN); pos += IV_LEN
         val cipherText = encryptedBytes.copyOfRange(pos, encryptedBytes.size)
 
-        val keyBytes = deriveAes256Key(passphrase, salt)
-        return try {
+        // Try primary production-grade PBKDF2 iterations (>= 210,000)
+        val charsCopy = passphraseChars.clone()
+        val keyBytesPrimary = deriveAes256Key(charsCopy, salt, PBKDF2_ITERATIONS)
+        try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytesPrimary, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
             val plain = cipher.doFinal(cipherText)
-            String(plain, Charsets.UTF_8)
+            return String(plain, Charsets.UTF_8)
+        } catch (_: Exception) {
+            // Fallback for existing legacy backups created with 120,000 iterations
+            val keyBytesLegacy = deriveAes256Key(passphraseChars, salt, LEGACY_PBKDF2_ITERATIONS)
+            try {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytesLegacy, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
+                val plain = cipher.doFinal(cipherText)
+                return String(plain, Charsets.UTF_8)
+            } catch (err: Exception) {
+                throw SecurityException("Authentication failure: corrupt data, altered ciphertext/IV, or incorrect passphrase.", err)
+            } finally {
+                keyBytesLegacy.fill(0)
+            }
         } finally {
-            keyBytes.fill(0)
+            keyBytesPrimary.fill(0)
+            java.util.Arrays.fill(charsCopy, '\u0000')
+            java.util.Arrays.fill(passphraseChars, '\u0000')
         }
+    }
+
+    fun decryptFullBackupPayload(encryptedBytes: ByteArray, passphrase: String): String {
+        val chars = passphrase.toCharArray()
+        return decryptFullBackupPayload(encryptedBytes, chars)
+    }
     }
 
     fun exportEncryptedBackupFile(
@@ -114,9 +144,13 @@ object InstituteEncryptedBackupManager {
      */
     fun parseBackupSummary(decryptedJson: String): JSONObject = JSONObject(decryptedJson)
 
-    private fun deriveAes256Key(passphrase: String, salt: ByteArray): ByteArray {
+    private fun deriveAes256Key(passphraseChars: CharArray, salt: ByteArray, iterations: Int = PBKDF2_ITERATIONS): ByteArray {
         val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val spec = PBEKeySpec(passphrase.toCharArray(), salt, PBKDF2_ITERATIONS, 256)
-        return factory.generateSecret(spec).encoded
+        val spec = PBEKeySpec(passphraseChars, salt, iterations, 256)
+        try {
+            return factory.generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
     }
 }

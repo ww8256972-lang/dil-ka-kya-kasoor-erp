@@ -83,11 +83,29 @@ object EnterpriseRateLimiter {
     fun buildBucketKey(scope: RateLimitScope, identityKey: String): String =
         "${scope.code}:${normalizeIdentityKey(identityKey)}"
 
-    private fun resolveEffectiveLimit(bucketKey: String): Int =
-        if (bucketKey.contains("brute_target") || bucketKey.contains("concurrent_actor")) {
-            STRICT_BRUTE_FORCE_LIMIT
-        } else {
-            MAX_REQUESTS_PER_WINDOW
+    private val monotonicAnchorNano = System.nanoTime()
+    private val wallAnchorMs = System.currentTimeMillis()
+
+    /** Returns monotonic milliseconds anchored to process start so device clock changes cannot manipulate rate limiting. */
+    fun getMonotonicTimeMs(): Long {
+        val elapsedNano = System.nanoTime() - monotonicAnchorNano
+        return wallAnchorMs + (elapsedNano / 1_000_000L)
+    }
+
+    private fun resolveEffectiveLimit(scope: RateLimitScope, bucketKey: String): Int =
+        when (scope) {
+            RateLimitScope.LOGIN,
+            RateLimitScope.SIGNUP,
+            RateLimitScope.PASSWORD_RESET,
+            RateLimitScope.OTP_VERIFY,
+            RateLimitScope.ADMIN_SENSITIVE -> STRICT_BRUTE_FORCE_LIMIT
+            RateLimitScope.AI_PROXY -> {
+                if (bucketKey.contains("brute_target") || bucketKey.contains("concurrent_actor")) {
+                    STRICT_BRUTE_FORCE_LIMIT
+                } else {
+                    MAX_REQUESTS_PER_WINDOW
+                }
+            }
         }
 
     /**
@@ -97,10 +115,10 @@ object EnterpriseRateLimiter {
         context: Context?,
         scope: RateLimitScope,
         identityKey: String,
-        nowEpochMs: Long = System.currentTimeMillis()
+        nowEpochMs: Long = getMonotonicTimeMs()
     ): RateLimitDecision {
         val bucketKey = buildBucketKey(scope, identityKey)
-        val effectiveLimit = resolveEffectiveLimit(bucketKey)
+        val effectiveLimit = resolveEffectiveLimit(scope, bucketKey)
         val lock = lockFor(bucketKey)
 
         return synchronized(lock) {
@@ -125,9 +143,11 @@ object EnterpriseRateLimiter {
             }
 
             // 2. Check if previous block expired or 60-second window elapsed -> start fresh 60s window
+            // If clock jumped backwards (nowEpochMs < current.windowStartEpochMs), fail closed: keep existing window
+            val clockTamperedBackwards = current != null && nowEpochMs < current.windowStartEpochMs
             val isNewWindow = current == null ||
                 (current.blockedUntilEpochMs > 0L && nowEpochMs >= current.blockedUntilEpochMs) ||
-                (nowEpochMs - current.windowStartEpochMs >= WINDOW_MS)
+                (!clockTamperedBackwards && (nowEpochMs - current.windowStartEpochMs >= WINDOW_MS))
 
             val windowStart = if (isNewWindow) nowEpochMs else current!!.windowStartEpochMs
             val nextCount = if (isNewWindow) 1 else (current!!.count + 1)
@@ -186,7 +206,7 @@ object EnterpriseRateLimiter {
         nowEpochMs: Long = System.currentTimeMillis()
     ): RateLimitDecision {
         val bucketKey = buildBucketKey(scope, identityKey)
-        val effectiveLimit = resolveEffectiveLimit(bucketKey)
+        val effectiveLimit = resolveEffectiveLimit(scope, bucketKey)
         val lock = lockFor(bucketKey)
         return synchronized(lock) {
             val prefs = resolveEncryptedPrefs(context)

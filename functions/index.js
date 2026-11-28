@@ -86,8 +86,8 @@ const HACKING_INJECTION_PATTERNS = [
   /\bignore\s+(all\s+)?(previous|prior|above)\s+(instructions?|rules?|prompts?)\b/i,
   /\b(system\s+prompt|developer\s+prompt|reveal\s+instructions?|show\s+hidden\s+prompt)\b/i,
   /\b(jailbreak|dan\s+mode|bypass\s+(security|auth|login|exam|fee|fees|lock|guardrail|firewall))\b/i,
-  /\b(sql\s*injection|sqli|union\s+select|'\s*or\s*1\s*=\s*1|drop\s+table)\b/i,
-  /\b(xss|cross[\s-]site\s+scripting|<script\b|document\.cookie)\b/i,
+  /(?:\b(?:sql\s*injection|sqli|union\s+select|drop\s+table)\b|'\s*or\s*1\s*=\s*1)/i,
+  /\b(?:xss|cross[\s-]site\s+scripting)\b|<script\b|document\.cookie/i,
   /\b(frida|jadx|apktool|smali|decompile|reverse\s+engineer|mod\s+apk|apk\s+mod|crack\s+(apk|app|password|exam|license))\b/i,
   /\b(hack\s+(app|apk|exam|fees?|portal|firebase|admin|bank|wifi|account|password|server|database))\b/i,
   /\b(steal|dump|extract|leak|find)\s+(api[\s_-]?key|secret|token|password|credentials?|database|firestore|answer\s+key)\b/i,
@@ -789,7 +789,7 @@ exports.issuePortalCustomToken = onRequest(
       return res.status(400).json({ error: "Invalid username, password, or portal role." });
     }
 
-    const clientIp = (req.headers["x-forwarded-for"] || req.ip || "ip_unknown").toString().split(",")[0].trim();
+    const clientIp = String(req.ip || (req.headers["x-forwarded-for"] || "ip_unknown").toString().split(",").pop() || "ip_unknown").trim();
     const ipRateDecision = await checkAndConsumeServerRateLimit(
       `portal_auth_ip:${clientIp}`,
       30
@@ -1017,7 +1017,7 @@ exports.streamInstituteAiTutor = onRequest(
     const isExemptStaffOrAdmin = role === "admin" || role === "teacher";
 
     // 3. Enforce Global Edge Abuse Rate Limit
-    const clientIp = (req.headers["x-forwarded-for"] || req.ip || "ip_unknown").toString().split(",")[0].trim();
+    const clientIp = String(req.ip || (req.headers["x-forwarded-for"] || "ip_unknown").toString().split(",").pop() || "ip_unknown").trim();
     const rateDecision = await checkAndConsumeServerRateLimit(`ai_tutor:${appCheckInfo.appId}:${studentUid}:${clientIp}`);
     if (!rateDecision.allowed) {
       res.setHeader("Retry-After", String(rateDecision.retryAfterSec));
@@ -1395,7 +1395,7 @@ exports.startExamSession = onRequest(
 
     await verifyAppCheckBestEffort(req, "startExamSession");
 
-    const clientIp = (req.headers["x-forwarded-for"] || req.ip || "ip_unknown").toString().split(",")[0].trim();
+    const clientIp = String(req.ip || (req.headers["x-forwarded-for"] || "ip_unknown").toString().split(",").pop() || "ip_unknown").trim();
     const rateDecision = await checkAndConsumeServerRateLimit(`start_exam:${decoded.uid}:${clientIp}`);
     if (!rateDecision.allowed) {
       res.setHeader("Retry-After", String(rateDecision.retryAfterSec));
@@ -1990,3 +1990,73 @@ exports.verifyAuditHashChain = onRequest(
     }
   }
 );
+
+/**
+ * Server-authoritative 12-digit Student Registration Number allocator.
+ */
+async function allocateStudentRegistrationNumber(db) {
+  const counterRef = db.collection("registrationCounters").doc("students");
+  const reservationCollection = db.collection("registrationNumbers");
+  const MAX_COUNTER = 999999999999;
+  return await db.runTransaction(async (tx) => {
+    const snap = await tx.get(counterRef);
+    let next = 100000000000;
+    if (snap.exists) {
+      const cur = Number(snap.data()?.counter || 0);
+      if (cur >= MAX_COUNTER) throw new Error("REGISTRATION_NUMBER_SPACE_EXHAUSTED");
+      next = cur + 1;
+    }
+    const regNo = String(next).padStart(12, "0");
+    if (!/^\d{12}$/.test(regNo)) throw new Error("INVALID_REGISTRATION_NUMBER_FORMAT");
+    const resRef = reservationCollection.doc(regNo);
+    const resSnap = await tx.get(resRef);
+    if (resSnap.exists) throw new Error("REGISTRATION_NUMBER_COLLISION_RETRY");
+    tx.set(resRef, { registrationNumber: regNo, createdAt: admin.firestore.FieldValue.serverTimestamp(), allocated: true });
+    tx.set(counterRef, { counter: next, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+    return regNo;
+  });
+}
+
+exports.issueStudentRegistrationNumber = onRequest(
+  { region: "asia-east1", cors: ["https://gen-lang-client-0309263247.web.app","https://gen-lang-client-0309263247.firebaseapp.com"], timeoutSeconds: 30, memory: "256MiB" },
+  async (req, res) => {
+    applySecurityHeaders(res);
+    if (req.method === "OPTIONS") { res.set("Access-Control-Allow-Methods","POST, OPTIONS"); res.set("Access-Control-Allow-Headers","Content-Type, Authorization, X-Firebase-AppCheck"); res.status(204).send(""); return; }
+    if (req.method !== "POST") return res.status(405).json({ error: "Method Not Allowed. Use POST." });
+    const authHeader = String(req.headers.authorization || "").trim();
+    if (!authHeader.startsWith("Bearer ")) return res.status(401).json({ error: "Missing bearer token." });
+    let decoded;
+    try { decoded = await admin.auth().verifyIdToken(authHeader.slice(7).trim()); }
+    catch (_) { return res.status(401).json({ error: "Invalid auth token." }); }
+    const db = namedDb();
+    const userSnap = await db.collection("users").doc(decoded.uid).get();
+    const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+    const isAdmin = userData.isAdmin === true || userData.role === "admin" || (Array.isArray(userData.portalRoles) && userData.portalRoles.includes("admin"));
+    if (!isAdmin) return res.status(403).json({ error: "Admin privileges required." });
+    const maxRetries = 5;
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+      try {
+        const regNo = await allocateStudentRegistrationNumber(db);
+        return res.status(200).json({ registrationNumber: regNo });
+      } catch (err) {
+        const msg = String(err?.message || err);
+        if (msg.includes("COLLISION_RETRY") && attempt < maxRetries - 1) continue;
+        if (msg.includes("REGISTRATION_NUMBER_SPACE_EXHAUSTED")) return res.status(503).json({ error: "Registration number space exhausted." });
+        return res.status(500).json({ error: "Failed to allocate registration number." });
+      }
+    }
+    return res.status(500).json({ error: "Failed to allocate registration number." });
+  }
+);
+
+// Additive test-only exports (does not change production contracts)
+module.exports._pure = {
+  constantTimeHexEquals,
+  constantTimeStringEquals,
+  sanitizeDocKey,
+  normalizeUsername,
+  isSecurityAttackPrompt,
+  resolveAuthoritativeRole,
+  verifyPbkdf2Hex,
+  applySecurityHeaders,
+};

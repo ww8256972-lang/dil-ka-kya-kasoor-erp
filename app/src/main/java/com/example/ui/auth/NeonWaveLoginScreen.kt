@@ -464,7 +464,7 @@ fun NeonWaveLoginScreen(
                             val now = System.currentTimeMillis()
                             val cleanUser = usernameInput.trim().lowercase()
                             val isAdminUser = cleanUser in setOf("admin", "waqar", "waqar_admin")
-                            if (!isAdminUser && now < lockoutUntilEpochMs) {
+                            if (now < lockoutUntilEpochMs) {
                                 val remSec = ((lockoutUntilEpochMs - now) / 1000L).coerceAtLeast(1L)
                                 localErrorMessage = "Too many failed attempts. Try again in ${remSec}s."
                                 return@ShimmerButton

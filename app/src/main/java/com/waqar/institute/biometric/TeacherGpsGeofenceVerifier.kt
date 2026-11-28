@@ -39,6 +39,12 @@ object TeacherGpsGeofenceVerifier {
     const val INSTITUTE_PLUS_CODE_LABEL: String = "GFQM+7M7, Unnao, UP"
     const val MAX_RADIUS_METERS: Float = 50.0f
 
+    /** Reject wildly inaccurate GPS fixes (accuracy radius > this) to prevent spoofing/vague cell-tower location. */
+    const val MAX_ACCURACY_METERS: Float = 100.0f
+
+    /** Reject stale GPS fixes older than this (measured via SystemClock.elapsedRealtimeNanos, tamper-proof). */
+    const val MAX_LOCATION_AGE_MS: Long = 60_000L
+
     const val OUT_OF_RANGE_ALERT_MESSAGE: String =
         "Attendance Blocked: You must be inside the institute premises."
 
@@ -120,6 +126,20 @@ object TeacherGpsGeofenceVerifier {
             return GeofenceVerificationResult.MockLocationRejected(
                 latitude = location.latitude,
                 longitude = location.longitude
+            )
+        }
+
+        // Accuracy ceiling: reject wildly inaccurate fixes (e.g. cell-tower fallback) that can't prove 50m.
+        if (location.accuracy > MAX_ACCURACY_METERS || !location.accuracy.isFinite()) {
+            return GeofenceVerificationResult.LocationUnavailable(
+                reason = "GPS accuracy too low (${location.accuracy}m > ${MAX_ACCURACY_METERS}m). High-Accuracy Location required."
+            )
+        }
+        // Staleness: reject stale fixes (tamper-proof monotonic clock, not wall-clock `time`).
+        val ageMs = (android.os.SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) / 1_000_000L
+        if (ageMs > MAX_LOCATION_AGE_MS || ageMs < 0L) {
+            return GeofenceVerificationResult.LocationUnavailable(
+                reason = "GPS fix stale (${ageMs}ms > ${MAX_LOCATION_AGE_MS}ms)."
             )
         }
 

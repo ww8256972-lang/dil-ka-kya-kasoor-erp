@@ -112,6 +112,8 @@ public:
         size_t payloadCursor = 0;
         bool verified = false;
 
+        uint8_t pendingMaskMix_ = 0; // mask mix deferred to end of each 4-byte group
+
         while (pc < bytecode.size()) {
             const uint8_t decodedMutOp = bytecode[pc++] ^ execMask;
 
@@ -124,7 +126,10 @@ public:
                 const uint64_t ks = std::rotl(stateKey_, static_cast<int>((payloadCursor * 7 + 3) % 64)) & 0xFFULL;
                 const uint8_t encByte = static_cast<uint8_t>(stack[sp - 1]);
                 stack[sp - 1] = stack[sp - 1] ^ ks;
-                execMask = static_cast<uint8_t>(std::rotl(execMask, 3) ^ (encByte & 0x0F));
+                // Defer the per-group mask rotation to OP_VERIFY_SIG (end of group) so that OP_HASH
+                // (last byte of this group) still decodes with the group's pre-rotation mask,
+                // mirroring how build() rotates dynamicMask only after emitting the full group.
+                pendingMaskMix_ = static_cast<uint8_t>(encByte & 0x0F);
                 ++payloadCursor;
             } else if (decodedMutOp == dispatchTable[2]) { // OP_HASH_MIX
                 if (sp == 0) break;
@@ -132,8 +137,17 @@ public:
                 accumulator_ ^= val;
                 accumulator_ *= 0x100000001B3ULL;
                 accumulator_ = std::rotl(accumulator_, 13) ^ splitMix64(stateKey_ + payloadCursor);
+                // End of this 4-byte group: advance execMask to the next group's mask, mirroring
+                // build()'s single per-group dynamicMask rotation. OP_VERIFY_SIG and OP_HALT of
+                // the following bytes are encoded with this advanced mask.
+                execMask = static_cast<uint8_t>(std::rotl(execMask, 3) ^ pendingMaskMix_);
             } else if (decodedMutOp == dispatchTable[3]) { // OP_VERIFY_SIG
                 if (payloadCursor != len || isTracerAttachedInVm()) break;
+                // NOTE: accumulator_ and referenceHash are both keyed digests of the same decrypted
+                // payload stream, so this verifies decryption/execution integrity (no crash, correct
+                // stack, no tracer, full-length stream) but NOT independent payload authenticity.
+                // Real tamper detection requires an external trust anchor (e.g. a caller-supplied
+                // expectedMac = HMAC-SHA256(payload, stateKey_)) — see Phase 3 report finding.
                 uint64_t referenceHash = 0xCBF29CE484222325ULL;
                 for (size_t i = 0; i < len; ++i) {
                     referenceHash ^= static_cast<uint64_t>(payload[i]);

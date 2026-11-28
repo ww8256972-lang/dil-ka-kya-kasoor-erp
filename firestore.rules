@@ -214,7 +214,7 @@ service cloud.firestore {
     }
 
     function isValidStudentRecord(data) {
-      let keys = ['id', 'enrollmentNo', 'fullName', 'email', 'phone', 'guardianName', 'guardianPhone', 'courseId', 'courseName', 'batchId', 'batchName', 'status', 'totalFeePaise', 'paidFeePaise', 'attendancePercent', 'photoUri', 'attachmentName', 'ownerUid', 'createdAt'];
+      let keys = ['id', 'enrollmentNo', 'fullName', 'email', 'phone', 'guardianName', 'guardianPhone', 'courseId', 'courseName', 'batchId', 'batchName', 'status', 'totalFeePaise', 'paidFeePaise', 'attendancePercent', 'photoUri', 'attachmentName', 'ownerUid', 'createdAt', 'registrationNumber'];
       return data.keys().hasAll(['id', 'enrollmentNo', 'fullName', 'email', 'phone', 'guardianName', 'guardianPhone', 'courseId', 'courseName', 'batchId', 'batchName', 'status', 'totalFeePaise', 'paidFeePaise', 'attendancePercent', 'ownerUid', 'createdAt']) &&
         data.keys().hasOnly(keys) &&
         isValidString(data.id, 1, 80) &&
@@ -235,8 +235,8 @@ service cloud.firestore {
         isValidOptionalString(data, 'photoUri', 100000) &&
         isValidOptionalString(data, 'attachmentName', 500) &&
         isValidString(data.ownerUid, 1, 128) &&
-        isValidTimestamp(data.createdAt);
-    }
+        isValidTimestamp(data.createdAt) &&
+        (data.registrationNumber == null || (data.registrationNumber is string && data.registrationNumber.matches(/^[0-9]{12}$/)));
 
     function isValidEnquiryRecord(data) {
       let allowedKeys = ['id', 'applicantName', 'prospectName', 'phone', 'email', 'interestedCourse', 'source', 'stage', 'status', 'counsellorName', 'assignedTo', 'followUpDate', 'notes', 'ownerUid', 'createdAt'];
@@ -828,7 +828,8 @@ service cloud.firestore {
     }
 
     match /rateLimits/{bucketId} {
-      allow read, write: if isAdmin();
+      allow read: if isAdmin();
+      allow write: if false; // server-only via Admin SDK
     }
 
     // ===============================================================
@@ -1085,9 +1086,20 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    match /server_audit_chain_meta/{docId} {
+    match /registrationCounters/{docId} {
       allow read: if isAdmin();
-      allow write: if false;
+      allow write: if false; // server-only via Cloud Functions (Admin SDK)
+    }
+
+    match /registrationNumbers/{regNo} {
+      allow get: if isSignedIn();
+      allow list: if isAdmin();
+      allow create, update, delete: if false; // server-only
+    }
+
+    // Explicit global default-deny catch-all (defense-in-depth; Firestore denies by default).
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

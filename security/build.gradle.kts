@@ -13,7 +13,7 @@ fun prop(key: String, fallback: String = ""): String =
 
 android {
     namespace = "com.institute.security"
-    compileSdk { version = release(36) { minorApiLevel = 1 } }
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 24

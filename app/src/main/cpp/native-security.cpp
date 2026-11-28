@@ -880,17 +880,21 @@ static void JNICALL native_setHighSecurityExamWatchdogMode(JNIEnv* /* env */, jo
     }
 }
 
-static jboolean JNICALL native_isRuntimeTamperDetected(JNIEnv* /* env */, jobject /* thiz */) {
-    if (g_tamperDetected.load(std::memory_order_acquire)) {
-        return JNI_TRUE;
+static jint JNICALL native_scanFridaAndHooks(JNIEnv* /* env */, jobject /* thiz */) {
+    int flags = 0;
+    if (scanKernelMapsAndTracerForHooks(true)) {
+        flags |= 0x01;
+        flags |= 0x02;
     }
-    if (scanKernelMapsAndTracerForHooks(true) ||
-        inspectInlineHooksAndTrampolines() ||
-        !verifyInRamTextSegmentChecksum()) {
-        g_tamperDetected.store(true, std::memory_order_release);
-        return JNI_TRUE;
+    if (inspectInlineHooksAndTrampolines()) {
+        flags |= 0x04;
     }
-    return JNI_FALSE;
+    // Also evaluate RASP state machine for root/su
+    int rasp = evaluateRaspStateMachine();
+    if (rasp != 0) {
+        flags |= 0x02;
+    }
+    return static_cast<jint>(flags);
 }
 
 static jboolean JNICALL native_verifyReleaseSigningCertPin(JNIEnv* env, jobject /* thiz */, jstring runtimeCertHexStr) {
@@ -960,6 +964,31 @@ static jstring JNICALL native_unshieldNative(JNIEnv* env, jobject /* thiz */, jb
     jstring result = env->NewStringUTF(reinterpret_cast<const char*>(plain.data()));
     secureZeroMemory(plain.data(), plain.size());
     return result != nullptr ? result : env->NewStringUTF("");
+}
+
+static jboolean JNICALL native_verifyMemoryIntegrity(JNIEnv* /* env */, jobject /* thiz */) {
+    if (g_tamperDetected.load(std::memory_order_acquire)) return JNI_FALSE;
+    if (scanKernelMapsAndTracerForHooks(true)) return JNI_FALSE;
+    if (!verifyInRamTextSegmentChecksum()) return JNI_FALSE;
+    return JNI_TRUE;
+}
+
+static jint JNICALL native_computeRuntimeSignatureMask(JNIEnv* /* env */, jobject /* thiz */, jlong seedNonce) {
+    if (g_tamperDetected.load(std::memory_order_acquire)) return -1;
+    uint64_t code = computeCodeSegmentChecksum();
+    uint64_t mix = code ^ static_cast<uint64_t>(seedNonce);
+    mix = mix * 0x9E3779B97F4A7C15ULL;
+    int mask = static_cast<int>(mix & 0x7FFFFFFF);
+    if (mask == -1) mask = 0x7FFFFFFE;
+    return mask;
+}
+
+static jboolean JNICALL native_isRuntimeTamperDetected(JNIEnv* /* env */, jobject /* thiz */) {
+    if (g_tamperDetected.load(std::memory_order_acquire)) return JNI_TRUE;
+    if (scanKernelMapsAndTracerForHooks(true)) { g_tamperDetected.store(true, std::memory_order_release); return JNI_TRUE; }
+    if (inspectInlineHooksAndTrampolines()) { g_tamperDetected.store(true, std::memory_order_release); return JNI_TRUE; }
+    if (!verifyInRamTextSegmentChecksum()) { g_tamperDetected.store(true, std::memory_order_release); return JNI_TRUE; }
+    return JNI_FALSE;
 }
 
 } // namespace
@@ -1038,6 +1067,31 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /* reserved */) {
     if (stringShieldCls != nullptr) {
         env->RegisterNatives(stringShieldCls, stringShieldMethods, 1);
         env->DeleteLocalRef(stringShieldCls);
+    } else {
+        env->ExceptionClear();
+    }
+
+    // 6. Register com.waqar.institute.security.AntiHookManager methods
+    static const JNINativeMethod antiHookMethods[] = {
+        {"nativeScanFridaAndHooks", "()I", reinterpret_cast<void*>(native_scanFridaAndHooks)}
+    };
+    jclass antiHookCls = env->FindClass("com/waqar/institute/security/AntiHookManager");
+    if (antiHookCls != nullptr) {
+        env->RegisterNatives(antiHookCls, antiHookMethods, 1);
+        env->DeleteLocalRef(antiHookCls);
+    } else {
+        env->ExceptionClear();
+    }
+
+    // 7. Register com.waqar.institute.security.EnterpriseRaspShield methods
+    static const JNINativeMethod raspShieldMethods[] = {
+        {"nativeVerifyMemoryIntegrity", "()Z", reinterpret_cast<void*>(native_verifyMemoryIntegrity)},
+        {"nativeComputeRuntimeSignatureMask", "(J)I", reinterpret_cast<void*>(native_computeRuntimeSignatureMask)}
+    };
+    jclass raspShieldCls = env->FindClass("com/waqar/institute/security/EnterpriseRaspShield");
+    if (raspShieldCls != nullptr) {
+        env->RegisterNatives(raspShieldCls, raspShieldMethods, 2);
+        env->DeleteLocalRef(raspShieldCls);
     } else {
         env->ExceptionClear();
     }

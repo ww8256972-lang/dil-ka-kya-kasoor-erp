@@ -73,7 +73,7 @@ fun handleFirestoreError(
         path = path,
         authInfo = FirestoreErrorInfo.AuthInfo(
             userId = currentUser?.uid,
-            email = currentUser?.email,
+            email = null, // redacted: never leak user email to logs/exceptions
             emailVerified = currentUser?.isEmailVerified,
             isAnonymous = currentUser?.isAnonymous,
             tenantId = currentUser?.tenantId,

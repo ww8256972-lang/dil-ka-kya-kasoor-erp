@@ -84,13 +84,19 @@ object HybridKem {
 
         val key = derive(enc.secret, ssX, to.kid, enc.encapsulation, ephPub)
         val nonce = ByteArray(12).also(rng::nextBytes)
-        return Sealed(
-            kid = to.kid,
-            kemCt = enc.encapsulation,
-            ephX25519 = ephPub,
-            nonce = nonce,
-            ct = gcm(Cipher.ENCRYPT_MODE, key, nonce, aad, plain),
-        )
+        try {
+            return Sealed(
+                kid = to.kid,
+                kemCt = enc.encapsulation,
+                ephX25519 = ephPub,
+                nonce = nonce,
+                ct = gcm(Cipher.ENCRYPT_MODE, key, nonce, aad, plain),
+            )
+        } finally {
+            // Secret-byte zeroization in finally
+            java.util.Arrays.fill(ssX, 0.toByte())
+            java.util.Arrays.fill(key, 0.toByte())
+        }
     }
 
     /** Decrypts and authenticates [s] using [me] and expected [aad]. Throws on any tamper or key mismatch. */
@@ -106,7 +112,14 @@ object HybridKem {
             .calculateAgreement(X25519PublicKeyParameters(s.ephX25519, 0), ssX, 0)
 
         val key = derive(ssKem, ssX, s.kid, s.kemCt, s.ephX25519)
-        return gcm(Cipher.DECRYPT_MODE, key, s.nonce, aad, s.ct)
+        try {
+            return gcm(Cipher.DECRYPT_MODE, key, s.nonce, aad, s.ct)
+        } finally {
+            // Secret-byte zeroization in finally
+            java.util.Arrays.fill(ssX, 0.toByte())
+            java.util.Arrays.fill(ssKem, 0.toByte())
+            java.util.Arrays.fill(key, 0.toByte())
+        }
     }
 
     // Bind both shared secrets + ciphertext transcript in HKDF-SHA256 so breaking either primitive fails

@@ -7,6 +7,7 @@ namespace wci_biometric_cpp {
 
 // High-Precision L2 Normalization of a 128-D Facial Feature Embedding Vector
 void normalizeL2Vector(float* vec, size_t len) noexcept {
+    if (vec == nullptr || len == 0) return;
     double sumSq = 0.0;
     for (size_t i = 0; i < len; ++i) {
         sumSq += static_cast<double>(vec[i]) * static_cast<double>(vec[i]);
@@ -19,7 +20,7 @@ void normalizeL2Vector(float* vec, size_t len) noexcept {
 
 // Aadhaar-Standard Cosine Similarity: cos(theta) = (A . B) / (||A|| * ||B||)
 float computeCosineSimilarity128D(const float* vecA, const float* vecB, size_t len) noexcept {
-    if (len == 0) return 0.0f;
+    if (vecA == nullptr || vecB == nullptr || len == 0) return 0.0f;
     double dot = 0.0;
     double normA = 0.0;
     double normB = 0.0;

@@ -110,6 +110,8 @@ object FaceBiometricVerificationEngine {
     private val inMemoryTeacherEmbeddings = java.util.concurrent.ConcurrentHashMap<String, FloatArray>()
 
     private fun openSecureVaultPrefs(context: android.content.Context): android.content.SharedPreferences? {
+        // Returns null on failure for read-paths; callers that WRITE biometric data must reject null
+        // (never silently fall back to plaintext). Write-paths throw explicitly.
         return runCatching {
             HardwareKeystoreVault.openEncryptedPreferences(context.applicationContext ?: context)
         }.getOrNull()
@@ -155,8 +157,9 @@ object FaceBiometricVerificationEngine {
         withContext(Dispatchers.IO) {
             context?.applicationContext?.let { appCtx ->
                 val securePrefs = openSecureVaultPrefs(appCtx)
+                // Never persist biometric embeddings/templates in plaintext SharedPreferences.
                 val targetPrefs = securePrefs
-                    ?: appCtx.getSharedPreferences(ENROLLMENT_PREFS, android.content.Context.MODE_PRIVATE)
+                    ?: throw SecurityException("Encrypted vault unavailable; refusing plaintext biometric storage.")
                 val editor = targetPrefs.edit()
                 cleanKeys.forEach { key ->
                     editor.putString("bio_photo_$key", photoDataUri)
@@ -678,8 +681,9 @@ object FaceBiometricVerificationEngine {
         withContext(Dispatchers.IO) {
             context?.applicationContext?.let { appCtx ->
                 val securePrefs = openSecureVaultPrefs(appCtx)
+                // Never persist biometric embeddings/templates in plaintext SharedPreferences.
                 val targetPrefs = securePrefs
-                    ?: appCtx.getSharedPreferences(ENROLLMENT_PREFS, android.content.Context.MODE_PRIVATE)
+                    ?: throw SecurityException("Encrypted vault unavailable; refusing plaintext biometric storage.")
                 val editor = targetPrefs.edit()
                 cleanKeys.forEach { key ->
                     editor.putString("bio_emb_$key", embeddingCsv)

@@ -54,17 +54,31 @@ object EnterpriseRaspShield {
             runCatching { VirtualSpaceShield.evaluateEnvironment(context).isClonedOrVirtualized }.getOrDefault(true)
         }
 
-        val compromised = !memoryClean || mask == -1 || isHooked || isCloned
-        if (compromised) {
+        // High-confidence tamper signals (multi-signal gating — never wipe on a single transient
+        // signal such as the native library being unavailable on a legitimate budget device).
+        val signals = listOf(
+            !memoryClean,
+            mask == -1,
+            isHooked,
+            isCloned
+        )
+        val highConfidenceCompromised = signals.count { it } >= 2
+        val nativeUnavailable = !isNativeLibraryLoaded
+
+        // Never execute the self-destruct key wipe on a single-signal false positive, and never
+        // wipe when the native library simply failed to load on a legitimate device.
+        if (highConfidenceCompromised && !nativeUnavailable) {
             triggerSelfDestructKeyWipe(context)
         }
 
         return RaspTamperVerdict(
             isMemoryClean = memoryClean && mask != -1,
             runtimeMask = mask,
-            tamperTrapTriggered = compromised,
-            statusSummary = if (compromised) {
-                "CRITICAL: Tamper Trap Triggered — Local Cryptographic Keys Purged"
+            tamperTrapTriggered = highConfidenceCompromised || nativeUnavailable,
+            statusSummary = if (highConfidenceCompromised) {
+                "CRITICAL: Multi-signal native tamper confirmed — Local Cryptographic Keys Purged"
+            } else if (nativeUnavailable) {
+                "WARN: Native C++20 security library unavailable — Exam gated, keys retained (fail-closed, no false-positive wipe)"
             } else {
                 "VERIFIED: Native C++20 TamperTrapDaemon & RASP Memory Integrity Clean (0x${Integer.toHexString(mask).uppercase()})"
             }
