@@ -294,6 +294,8 @@ object StudentFaceEnrollmentManager {
         val cleanBase64 = dataUri.substringAfter("base64,", dataUri)
         if (cleanBase64.isBlank()) return null
         val bytes = Base64.decode(cleanBase64, Base64.DEFAULT)
+        val magicCheck = com.example.security.EnterpriseInputUploadValidator.validateImageMagicBytes(bytes)
+        if (!magicCheck.valid) return null
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
     }.getOrNull()
 }

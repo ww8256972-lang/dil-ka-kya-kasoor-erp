@@ -34,6 +34,7 @@ float computeCosineSimilarity128D(const float* vecA, const float* vecB, size_t l
     double denom = std::sqrt(normA) * std::sqrt(normB);
     if (denom < 1e-12) return 0.0f;
     double cosine = dot / denom;
+    if (std::isnan(cosine) || std::isinf(cosine)) return 0.0f;
     if (cosine > 1.0) cosine = 1.0;
     if (cosine < -1.0) cosine = -1.0;
     return static_cast<float>(cosine);

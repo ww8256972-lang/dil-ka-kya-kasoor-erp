@@ -1,5 +1,6 @@
 package com.example.security
 
+import android.os.Build
 import java.util.Locale
 
 /**
@@ -171,6 +172,29 @@ object EnterpriseInputUploadValidator {
                     sanitizedName = "",
                     reason = "Disallowed inline data URI MIME type '$mimeHeader'. Only JPEG, PNG, and WebP images are permitted."
                 )
+            }
+            if (lower.contains(";base64,")) {
+                val base64Payload = trimmed.substringAfter(";base64,", "").trim()
+                if (base64Payload.length >= 16) {
+                    val headerSnippet = base64Payload.take(32)
+                    val rawBytes = runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            java.util.Base64.getDecoder().decode(headerSnippet)
+                        } else {
+                            android.util.Base64.decode(headerSnippet, android.util.Base64.DEFAULT)
+                        }
+                    }.getOrNull()
+                    if (rawBytes != null && rawBytes.size >= 4) {
+                        val magicCheck = validateImageMagicBytes(rawBytes)
+                        if (!magicCheck.valid) {
+                            return UploadValidationResult(
+                                valid = false,
+                                sanitizedName = "",
+                                reason = "Data URI payload magic bytes do not match expected image type."
+                            )
+                        }
+                    }
+                }
             }
         }
         return UploadValidationResult(valid = true, sanitizedName = trimmed, reason = "OK")
