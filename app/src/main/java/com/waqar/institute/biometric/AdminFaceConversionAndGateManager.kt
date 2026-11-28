@@ -144,13 +144,14 @@ object AdminFaceConversionAndGateManager {
 
     fun isAdminVerifiedForCurrentSession(adminKey: String): Boolean {
         val norm = adminKey.trim().lowercase().ifBlank { "waqar" }
-        return activeAdminLoginVerified[norm] == true || activeAdminLoginVerified["*"] == true
+        // FAIL-CLOSED: verification is bound to THIS admin key only. No "*" wildcard — verifying
+        // one admin must never mark another admin as verified (anti privilege-escalation).
+        return activeAdminLoginVerified[norm] == true
     }
 
     fun recordSuccessfulAdminVerification(adminKey: String) {
         val norm = adminKey.trim().lowercase().ifBlank { "waqar" }
         activeAdminLoginVerified[norm] = true
-        activeAdminLoginVerified["*"] = true
     }
 
     fun clearAdminLoginSessionVerification() {
