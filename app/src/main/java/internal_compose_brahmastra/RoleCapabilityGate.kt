@@ -149,6 +149,8 @@ object RoleCapabilityGate {
         requiredRoles: Set<String>
     ): Boolean {
         val roleUpper = token.activeRole.trim().uppercase()
+        // FAIL-CLOSED: blank/unknown role always denies; require a known role match.
+        if (roleUpper.isBlank()) return false
         if (requiredRoles.isNotEmpty() && roleUpper !in requiredRoles.map { it.uppercase() }) {
             return false
         }

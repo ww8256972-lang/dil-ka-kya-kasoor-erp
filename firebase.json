@@ -1,7 +1,8 @@
 {
   "firestore": {
     "database": "ai-studio-android-waqarins-b07db193-f2b2-469a-b782-7cb127ebd6a1",
-    "rules": "firestore.rules"
+    "rules": "firestore.rules",
+    "indexes": "firebase/firestore.indexes.json"
   },
   "functions": {
     "source": "functions"

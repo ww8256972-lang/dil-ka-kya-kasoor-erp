@@ -24,7 +24,7 @@ const P = mod._pure || {};
 
 // ---- Require _pure exports ----
 test('_pure security helpers are exported', () => {
-  for (const k of ['constantTimeHexEquals','constantTimeStringEquals','sanitizeDocKey','normalizeUsername','isSecurityAttackPrompt','resolveAuthoritativeRole','applySecurityHeaders']) {
+  for (const k of ['constantTimeHexEquals','constantTimeStringEquals','sanitizeDocKey','normalizeUsername','isSecurityAttackPrompt','resolveAuthoritativeRole','applySecurityHeaders','validateDpopClaims','evaluateAuthoritativeExamGrading']) {
     assert.equal(typeof P[k], 'function', `missing _pure.${k}`);
   }
 });
@@ -159,4 +159,138 @@ test('CORS allowlist does not reflect arbitrary evil origin', () => {
   assert.ok(!/cors:\s*true/.test(src), 'cors: true allow-all detected');
   // No `origin: true`
   assert.ok(!/origin:\s*true/.test(src), 'origin reflection detected');
+});
+
+// ---- DPoP verification ----
+test('validateDpopClaims: valid claims pass', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const payload = {
+    jti: 'nonce_12345',
+    iat: now - 10,
+    htm: 'POST',
+    htu: 'https://asia-east1-gen-lang-client-0309263247.cloudfunctions.net/startExamSession',
+    deviceFp: 'DEV_FP_HARDWARE_1',
+  };
+  const res = P.validateDpopClaims(payload, 'POST', '/startExamSession', now);
+  assert.equal(res.ok, true);
+  assert.equal(res.jti, 'nonce_12345');
+});
+
+test('validateDpopClaims: expired iat (> 120s) MUST be rejected', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const payload = {
+    jti: 'nonce_12345',
+    iat: now - 150, // 150 seconds ago (> 120s limit)
+    htm: 'POST',
+    htu: 'https://asia-east1-gen-lang-client-0309263247.cloudfunctions.net/startExamSession',
+    deviceFp: 'DEV_FP_HARDWARE_1',
+  };
+  const res = P.validateDpopClaims(payload, 'POST', '/startExamSession', now);
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 401);
+  assert.match(res.error, /Expired or skewed/);
+});
+
+test('validateDpopClaims: future skewed iat (> 120s) MUST be rejected', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const payload = {
+    jti: 'nonce_12345',
+    iat: now + 200, // 200 seconds in future
+    htm: 'POST',
+    htu: 'https://asia-east1-gen-lang-client-0309263247.cloudfunctions.net/startExamSession',
+    deviceFp: 'DEV_FP_HARDWARE_1',
+  };
+  const res = P.validateDpopClaims(payload, 'POST', '/startExamSession', now);
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 401);
+});
+
+test('validateDpopClaims: HTTP method mismatch MUST be rejected', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const payload = {
+    jti: 'nonce_12345',
+    iat: now - 5,
+    htm: 'GET', // attacker claims GET
+    htu: 'https://asia-east1-gen-lang-client-0309263247.cloudfunctions.net/startExamSession',
+    deviceFp: 'DEV_FP_HARDWARE_1',
+  };
+  const res = P.validateDpopClaims(payload, 'POST', '/startExamSession', now); // server method is POST
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 401);
+  assert.match(res.error, /HTTP method mismatch/);
+});
+
+test('validateDpopClaims: target URL path mismatch MUST be rejected', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const payload = {
+    jti: 'nonce_12345',
+    iat: now - 5,
+    htm: 'POST',
+    htu: 'https://asia-east1-gen-lang-client-0309263247.cloudfunctions.net/otherEndpoint', // proof bound to otherEndpoint
+    deviceFp: 'DEV_FP_HARDWARE_1',
+  };
+  const res = P.validateDpopClaims(payload, 'POST', '/startExamSession', now);
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 401);
+  assert.match(res.error, /path mismatch/);
+});
+
+test('validateDpopClaims: missing required claims fail closed', () => {
+  const now = Math.floor(Date.now() / 1000);
+  assert.equal(P.validateDpopClaims(null, 'POST', '/start', now).ok, false);
+  assert.equal(P.validateDpopClaims({}, 'POST', '/start', now).ok, false);
+  assert.equal(P.validateDpopClaims({ jti: 'x' }, 'POST', '/start', now).ok, false);
+  assert.equal(P.validateDpopClaims({ jti: 'x', iat: now, htm: 'POST' }, 'POST', '/start', now).ok, false);
+});
+
+// ---- Authoritative Exam Grading & Anti-Tampering ----
+test('evaluateAuthoritativeExamGrading: server evaluates true score ignoring client claims', () => {
+  const masterAnswers = {
+    q1: 0,
+    q2: 2,
+    q3: 1,
+    q4: 3,
+  };
+
+  // Student got 3 of 4 correct (q1, q2, q3)
+  const submittedAnswers = {
+    q1: 0,
+    q2: 2,
+    q3: 1,
+    q4: 0, // wrong
+  };
+
+  const grading = P.evaluateAuthoritativeExamGrading(masterAnswers, submittedAnswers, 100, 40);
+  assert.equal(grading.totalQuestions, 4);
+  assert.equal(grading.correct, 3);
+  assert.equal(grading.totalMarks, 100);
+  assert.equal(grading.marksObtained, 75);
+  assert.equal(grading.exactPercentage, 75);
+  assert.equal(grading.grade, 'B+');
+  assert.equal(grading.passed, true);
+  assert.equal(grading.status, 'PASSED');
+});
+
+test('evaluateAuthoritativeExamGrading: 0 marks fails and gets grade F', () => {
+  const masterAnswers = { q1: 1, q2: 2 };
+  const submittedAnswers = { q1: 0, q2: 0 };
+  const grading = P.evaluateAuthoritativeExamGrading(masterAnswers, submittedAnswers, 50, 20);
+  assert.equal(grading.correct, 0);
+  assert.equal(grading.marksObtained, 0);
+  assert.equal(grading.exactPercentage, 0);
+  assert.equal(grading.grade, 'F');
+  assert.equal(grading.passed, false);
+  assert.equal(grading.status, 'FAILED');
+});
+
+test('evaluateAuthoritativeExamGrading: 100% score gets grade A+', () => {
+  const masterAnswers = { q1: 1, q2: 2, q3: 3 };
+  const submittedAnswers = { q1: 1, q2: 2, q3: 3 };
+  const grading = P.evaluateAuthoritativeExamGrading(masterAnswers, submittedAnswers, 30, 12);
+  assert.equal(grading.correct, 3);
+  assert.equal(grading.marksObtained, 30);
+  assert.equal(grading.exactPercentage, 100);
+  assert.equal(grading.grade, 'A+');
+  assert.equal(grading.passed, true);
+  assert.equal(grading.status, 'PASSED');
 });

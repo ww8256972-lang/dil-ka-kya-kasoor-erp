@@ -80,6 +80,11 @@ object ZkpSchnorrAuth {
             val y = BigInteger(publicKeyHex, 16)
             val t = BigInteger(commitmentHex, 16)
             val s = BigInteger(responseHex, 16)
+            // FAIL-CLOSED: reject trivial/degenerate commitments t==0 / t==1, out-of-range values,
+            // invalid public key, and out-of-range response. No trivial-proof forgery.
+            if (t.signum() <= 0 || t == BigInteger.ONE || t >= PRIME_P) return false
+            if (y.signum() <= 0 || y >= PRIME_P) return false
+            if (s.signum() < 0 || s >= SUBGROUP_Q) return false
             val c = computeFiatShamirChallenge(y, t, challengeNonce)
 
             // Check g^s mod p == (T * Y^c) mod p

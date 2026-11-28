@@ -312,6 +312,47 @@ function decodeBase64UrlToBuffer(b64url) {
   return Buffer.from(normalized + pad, "base64");
 }
 
+function validateDpopClaims(payload, method, targetPath, nowSec = Math.floor(Date.now() / 1000), bodyDigest = "") {
+  if (!payload || typeof payload !== "object") {
+    return { ok: false, status: 401, error: "Unparseable X-WCI-DPoP payload." };
+  }
+  const jti = sanitizeDocKey(payload.jti || "", 96);
+  const iat = Number(payload.iat || 0);
+  const htm = String(payload.htm || "").trim().toUpperCase();
+  const htu = String(payload.htu || "").trim();
+  const ath = String(payload.ath || "").trim().toLowerCase();
+  const payloadFp = sanitizeDocKey(payload.deviceFp || "", 128);
+
+  if (!jti || !Number.isFinite(iat) || iat <= 0 || !htm || !htu || !payloadFp) {
+    return { ok: false, status: 401, error: "Incomplete X-WCI-DPoP claims." };
+  }
+
+  if (Math.abs(nowSec - iat) > DPOP_CLOCK_SKEW_SECONDS) {
+    return { ok: false, status: 401, error: "Expired or skewed X-WCI-DPoP timestamp (±120s)." };
+  }
+
+  if (htm !== String(method || "POST").toUpperCase()) {
+    return { ok: false, status: 401, error: "X-WCI-DPoP HTTP method mismatch." };
+  }
+
+  try {
+    const parsedHtu = new URL(htu);
+    const reqPath = String(targetPath || "").split("?")[0].replace(/\/+$/, "");
+    const htuPath = String(parsedHtu.pathname || "").replace(/\/+$/, "");
+    if (reqPath && htuPath && !htuPath.endsWith(reqPath)) {
+      return { ok: false, status: 401, error: "X-WCI-DPoP target URL path mismatch." };
+    }
+  } catch (_) {
+    return { ok: false, status: 401, error: "Malformed X-WCI-DPoP target URL (htu)." };
+  }
+
+  if (bodyDigest && (!ath || !constantTimeHexEquals(ath, bodyDigest))) {
+    return { ok: false, status: 401, error: "X-WCI-DPoP body digest mismatch." };
+  }
+
+  return { ok: true, jti, iat, htm, htu, payloadFp };
+}
+
 /**
  * Verifies hardware-bound RFC 9449-style `X-WCI-DPoP` ECDSA P-256 request proof against
  * `device_pubkeys/{uid}_{deviceFp}`, enforces ±120s timestamp window, and atomically rejects
@@ -348,47 +389,25 @@ async function verifyDpopProof(req, db, uid) {
     return { ok: false, status: 401, error: "Unparseable X-WCI-DPoP payload." };
   }
 
-  const jti = sanitizeDocKey(payload.jti || "", 96);
-  const iat = Number(payload.iat || 0);
-  const htm = String(payload.htm || "").trim().toUpperCase();
-  const htu = String(payload.htu || "").trim();
-  const ath = String(payload.ath || "").trim().toLowerCase();
-  const payloadFp = sanitizeDocKey(payload.deviceFp || deviceFpHeader, 128);
-
-  if (!jti || !Number.isFinite(iat) || iat <= 0 || !htm || !htu || !payloadFp) {
-    return { ok: false, status: 401, error: "Incomplete X-WCI-DPoP claims." };
+  if (!payload.deviceFp && deviceFpHeader) {
+    payload.deviceFp = deviceFpHeader;
   }
 
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (Math.abs(nowSec - iat) > DPOP_CLOCK_SKEW_SECONDS) {
-    return { ok: false, status: 401, error: "Expired or skewed X-WCI-DPoP timestamp (±120s)." };
-  }
+  const actualBodyHash = req.rawBody && Buffer.isBuffer(req.rawBody) && req.rawBody.length > 0
+    ? crypto.createHash("sha256").update(req.rawBody).digest("hex").toLowerCase()
+    : "";
 
-  if (htm !== String(req.method || "POST").toUpperCase()) {
-    return { ok: false, status: 401, error: "X-WCI-DPoP HTTP method mismatch." };
+  const claimValidation = validateDpopClaims(
+    payload,
+    req.method,
+    req.path || req.originalUrl,
+    Math.floor(Date.now() / 1000),
+    actualBodyHash
+  );
+  if (!claimValidation.ok) {
+    return claimValidation;
   }
-
-  // Bind DPoP `htu` pathname to this endpoint to prevent cross-endpoint proof replay
-  try {
-    const parsedHtu = new URL(htu);
-    const reqPath = String(req.path || req.originalUrl || "").split("?")[0].replace(/\/+$/, "");
-    const htuPath = String(parsedHtu.pathname || "").replace(/\/+$/, "");
-    if (reqPath && htuPath && !htuPath.endsWith(reqPath)) {
-      return { ok: false, status: 401, error: "X-WCI-DPoP target URL path mismatch." };
-    }
-  } catch (_) {
-    return { ok: false, status: 401, error: "Malformed X-WCI-DPoP target URL (htu)." };
-  }
-
-  if (req.rawBody && Buffer.isBuffer(req.rawBody) && req.rawBody.length > 0) {
-    if (!ath) {
-      return { ok: false, status: 401, error: "Missing X-WCI-DPoP body digest (ath) for request payload." };
-    }
-    const actualBodyHash = crypto.createHash("sha256").update(req.rawBody).digest("hex").toLowerCase();
-    if (!constantTimeHexEquals(ath, actualBodyHash)) {
-      return { ok: false, status: 401, error: "X-WCI-DPoP body digest mismatch." };
-    }
-  }
+  const { jti, iat, payloadFp } = claimValidation;
 
   // Verify ECDSA P-256 signature against registered hardware public key when available
   if (uid) {
@@ -1506,6 +1525,58 @@ exports.startExamSession = onRequest(
   }
 );
 
+function evaluateAuthoritativeExamGrading(masterAnswers, submittedAnswers, configuredTotalMarks, configuredPassingMarks) {
+  const master = masterAnswers && typeof masterAnswers === "object" ? masterAnswers : {};
+  const submitted = submittedAnswers && typeof submittedAnswers === "object" ? submittedAnswers : {};
+  const entries = Object.entries(master);
+  const totalQ = entries.length || 1;
+  let correct = 0;
+
+  for (const [qId, correctIdx] of entries) {
+    if (
+      Object.prototype.hasOwnProperty.call(submitted, qId) &&
+      Number(submitted[qId]) === Number(correctIdx)
+    ) {
+      correct++;
+    }
+  }
+
+  const rawTotal = Number(configuredTotalMarks);
+  const totalMarks = Number.isFinite(rawTotal) && rawTotal >= 1
+    ? Math.min(1000, Math.round(rawTotal))
+    : totalQ;
+  const marksObtained = Math.min(totalMarks, Math.max(0, Math.round((correct * totalMarks) / totalQ)));
+  const rawPass = Number(configuredPassingMarks);
+  const passingMarks = Number.isFinite(rawPass)
+    ? Math.max(0, Math.min(totalMarks, Math.round(rawPass)))
+    : Math.ceil(totalMarks * 0.4);
+
+  const exactPct = Number(((marksObtained * 100) / Math.max(1, totalMarks)).toFixed(2));
+  const grade =
+    exactPct >= 90 ? "A+" :
+    exactPct >= 80 ? "A" :
+    exactPct >= 70 ? "B+" :
+    exactPct >= 60 ? "B" :
+    exactPct >= 50 ? "C" :
+    exactPct >= 40 ? "D" : "F";
+  const passed = marksObtained >= passingMarks;
+  const status = passed ? "PASSED" : "FAILED";
+  const formattedPercentage = `${exactPct}%`;
+
+  return {
+    correct,
+    totalQuestions: totalQ,
+    marksObtained,
+    totalMarks,
+    passingMarks,
+    exactPercentage: exactPct,
+    formattedPercentage,
+    grade,
+    passed,
+    status,
+  };
+}
+
 /**
  * [A5 + B2] Zero-Client-Trust Server Exam Grader Cloud Function (`gradeExamSubmission`).
  * Enforces Firebase ID Token + App Check + DPoP + Revoked Device Check + Single-Use `sessionNonce`
@@ -1600,43 +1671,31 @@ exports.gradeExamSubmission = onRequest(
 
       const keyData = keySnap.data() || {};
       const masterAnswers = keyData.answersByMasterQId || keyData.answers || {};
-      const entries = Object.entries(masterAnswers);
-      const totalQ = entries.length || 1;
-      let correct = 0;
-
-      for (const [qId, correctIdx] of entries) {
-        if (
-          Object.prototype.hasOwnProperty.call(submittedAnswers, qId) &&
-          Number(submittedAnswers[qId]) === Number(correctIdx)
-        ) {
-          correct++;
-        }
-      }
 
       // Fetch authoritative exam marks configuration from Firestore (never trust client-supplied passingMarks/totalMarks)
       const examDocSnap = await db.collection("exams").doc(examId).get();
       const examDocData = examDocSnap.exists ? (examDocSnap.data() || {}) : {};
-      const configuredTotalMarks = Number(examDocData.totalMarks || keyData.totalMarks || totalQ);
-      const totalMarks = Number.isFinite(configuredTotalMarks) && configuredTotalMarks >= 1
-        ? Math.min(1000, Math.round(configuredTotalMarks))
-        : totalQ;
-      const marksObtained = Math.min(totalMarks, Math.max(0, Math.round((correct * totalMarks) / totalQ)));
-      const configuredPassingMarks = Number(examDocData.passingMarks || keyData.passingMarks || Math.ceil(totalMarks * 0.4));
-      const passingMarks = Number.isFinite(configuredPassingMarks)
-        ? Math.max(0, Math.min(totalMarks, Math.round(configuredPassingMarks)))
-        : Math.ceil(totalMarks * 0.4);
+      const configuredTotalMarks = examDocData.totalMarks || keyData.totalMarks;
+      const configuredPassingMarks = examDocData.passingMarks || keyData.passingMarks;
 
-      const exactPct = Number(((marksObtained * 100) / Math.max(1, totalMarks)).toFixed(2));
-      const grade =
-        exactPct >= 90 ? "A+" :
-        exactPct >= 80 ? "A" :
-        exactPct >= 70 ? "B+" :
-        exactPct >= 60 ? "B" :
-        exactPct >= 50 ? "C" :
-        exactPct >= 40 ? "D" : "F";
-      const passed = marksObtained >= passingMarks;
-      const status = passed ? "PASSED" : "FAILED";
-      const formattedPercentage = `${exactPct}%`;
+      const grading = evaluateAuthoritativeExamGrading(
+        masterAnswers,
+        submittedAnswers,
+        configuredTotalMarks,
+        configuredPassingMarks
+      );
+      const {
+        correct,
+        totalQuestions: totalQ,
+        marksObtained,
+        totalMarks,
+        exactPercentage: exactPct,
+        formattedPercentage,
+        grade,
+        passed,
+        status,
+      } = grading;
+
       const remarks = violationReason
         ? `Server-Graded (${correct}/${totalQ}) [Auto-Submitted: ${violationReason}]`
         : `Verified Server-Graded Proctored CBT (${correct}/${totalQ})`;
@@ -2059,4 +2118,6 @@ module.exports._pure = {
   resolveAuthoritativeRole,
   verifyPbkdf2Hex,
   applySecurityHeaders,
+  validateDpopClaims,
+  evaluateAuthoritativeExamGrading,
 };

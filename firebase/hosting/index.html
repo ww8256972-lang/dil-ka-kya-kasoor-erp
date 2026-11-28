@@ -168,12 +168,22 @@
 
     function renderFields(fields) {
       const grid = document.getElementById("detailsGrid");
-      grid.innerHTML = fields.map(([label, val, isMono]) => `
-        <div class="field">
-          <div class="lbl">${escapeHtml(label)}</div>
-          <div class="val ${isMono ? "mono" : ""}">${escapeHtml(val || "—")}</div>
-        </div>
-      `).join("");
+      while (grid.firstChild) {
+        grid.removeChild(grid.firstChild);
+      }
+      for (const [label, val, isMono] of fields) {
+        const fieldEl = document.createElement("div");
+        fieldEl.className = "field";
+        const lblEl = document.createElement("div");
+        lblEl.className = "lbl";
+        lblEl.textContent = String(label || "");
+        const valEl = document.createElement("div");
+        valEl.className = "val" + (isMono ? " mono" : "");
+        valEl.textContent = String(val || "—");
+        fieldEl.appendChild(lblEl);
+        fieldEl.appendChild(valEl);
+        grid.appendChild(fieldEl);
+      }
       grid.style.display = "grid";
     }
 

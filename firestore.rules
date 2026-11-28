@@ -237,6 +237,7 @@ service cloud.firestore {
         isValidString(data.ownerUid, 1, 128) &&
         isValidTimestamp(data.createdAt) &&
         (data.registrationNumber == null || (data.registrationNumber is string && data.registrationNumber.matches(/^[0-9]{12}$/)));
+    }
 
     function isValidEnquiryRecord(data) {
       let allowedKeys = ['id', 'applicantName', 'prospectName', 'phone', 'email', 'interestedCourse', 'source', 'stage', 'status', 'counsellorName', 'assignedTo', 'followUpDate', 'notes', 'ownerUid', 'createdAt'];
@@ -1084,6 +1085,11 @@ service cloud.firestore {
     match /server_audit_hash_chain/{seq} {
       allow read: if isAdmin();
       allow write: if false;
+    }
+
+    match /server_audit_chain_meta/{docId} {
+      allow read: if isAdmin();
+      allow write: if false; // server-only via Admin SDK
     }
 
     match /registrationCounters/{docId} {

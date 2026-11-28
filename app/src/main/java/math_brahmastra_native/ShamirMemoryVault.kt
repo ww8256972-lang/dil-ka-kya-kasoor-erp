@@ -19,7 +19,8 @@ object ShamirMemoryVault {
     data class SecretShare(
         val indexX: Int,
         val valueYHex: String,
-        val originalLengthBytes: Int
+        val originalLengthBytes: Int,
+        val threshold: Int = 2
     )
 
     /**
@@ -52,7 +53,8 @@ object ShamirMemoryVault {
             SecretShare(
                 indexX = xInt,
                 valueYHex = y.toString(16),
-                originalLengthBytes = secret.size
+                originalLengthBytes = secret.size,
+                threshold = threshold
             )
         }
 
@@ -80,7 +82,15 @@ object ShamirMemoryVault {
     }
 
     fun reconstructSecretBytes(shares: List<SecretShare>): ByteArray {
-        require(shares.size >= 2) { "At least 2 shares required for Lagrange interpolation." }
+        // FAIL-CLOSED: require at least `threshold` (k) shares, never fewer.
+        val k = shares.firstOrNull()?.threshold ?: 2
+        require(shares.size >= k.coerceAtLeast(2)) { "Need at least k=$k shares; got ${shares.size}." }
+        // Reject corrupted/duplicate share indices and invalid x=0.
+        require(shares.all { it.indexX > 0 }) { "Share indexX must be > 0." }
+        require(shares.map { it.indexX }.toSet().size == shares.size) { "Duplicate share indices rejected." }
+        require(shares.all { it.originalLengthBytes == shares.first().originalLengthBytes }) { "Mismatched share lengths." }
+        // Validate field element range
+        require(shares.all { val v = BigInteger(it.valueYHex, 16); v.signum() >= 0 && v < PRIME_FIELD }) { "Share value out of field range." }
         var secretAcc = BigInteger.ZERO
 
         for (i in shares.indices) {
