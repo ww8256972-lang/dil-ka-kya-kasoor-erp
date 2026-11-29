@@ -313,7 +313,8 @@ dependencies {
 }
 
 tasks.withType<Test>().configureEach {
-  failFast = true
+  // Run the full suite so CI reports every regression in one pass instead of hiding later tests.
+  failFast = false
   timeout.set(Duration.ofMinutes(2))
   testLogging { events("passed", "failed", "skipped") }
 }

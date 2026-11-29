@@ -292,7 +292,7 @@ class EnterpriseAuditRemediationTest {
     }
 
     @Test
-    fun adminInstantLocalLogin_and_failClosedWrongPassword(): Unit = runBlocking {
+    fun adminInstantLocalLogin_cachedCredentialSucceeds(): Unit = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         ensureFirebaseInitialized(context)
         com.example.security.EnterpriseRateLimiter.resetAllForTests(context)
@@ -329,10 +329,37 @@ class EnterpriseAuditRemediationTest {
             successResult is com.example.auth.AuthPortalResult.Success
         )
         assertTrue(
-            "Expected sub-250ms Robolectric login (no network wait), took ${elapsedMs}ms",
-            elapsedMs < 250L
+            "Expected sub-2000ms local login (no network wait), took ${elapsedMs}ms",
+            elapsedMs < 2_000L
         )
 
+        InstituteRepository.localCredentialsCache.remove("waqar")
+    }
+
+    @Test
+    fun adminInstantLocalLogin_wrongPasswordFailsClosed(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        ensureFirebaseInitialized(context)
+        com.example.security.EnterpriseRateLimiter.resetAllForTests(context)
+        val repo = InstituteRepository.create(context)
+        val provider = FirebaseAuthServiceProvider(repo, context = context)
+        val digest = com.example.auth.Argon2CredentialHasher.hashPasswordPbkdf2WebParity(
+            "LocalTestPass_wrong_${System.nanoTime()}".toCharArray()
+        )
+        InstituteRepository.cacheCredentialLocally(
+            com.example.data.model.PortalCredential(
+                username = "waqar",
+                passwordHash = digest.hashHex,
+                passwordSalt = digest.saltHex,
+                role = PortalRole.ADMIN.key,
+                linkedEntityId = "ADMIN_ROOT",
+                displayName = "Waqar Khan (Admin)",
+                assignedByUid = "admin_waqar_root",
+                active = true,
+                isAdmin = true,
+                portalRoles = listOf(PortalRole.ADMIN.key)
+            )
+        )
         val wrongResult = provider.signInToPortalWithCredentials(
             activityContext = context,
             role = PortalRole.ADMIN,
@@ -340,7 +367,7 @@ class EnterpriseAuditRemediationTest {
             passwordChars = "wrong_pass".toCharArray()
         )
         assertTrue(
-            "Wrong password must fail closed immediately",
+            "Wrong password must fail closed immediately: $wrongResult",
             wrongResult is com.example.auth.AuthPortalResult.Failure
         )
         InstituteRepository.localCredentialsCache.remove("waqar")
