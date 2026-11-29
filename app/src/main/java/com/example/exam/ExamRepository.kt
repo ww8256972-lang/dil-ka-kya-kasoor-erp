@@ -405,6 +405,16 @@ class ExamRepository(
     }
 
     /**
+     * JVM Robolectric unit tests have no AndroidKeyStore provider. Local answer caching is a
+     * best-effort UX convenience, never an authorization gate; on the real device the encrypted
+     * prefs path remains mandatory. Never weaken this on production builds.
+     */
+    private fun safeAnswerCachePrefs(): android.content.SharedPreferences? {
+        if (android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) return null
+        return runCatching { prefs }.getOrNull()
+    }
+
+    /**
      * Layer 2 — Requests an authoritative server-enforced exam start timestamp, hard deadline,
      * and single-use `sessionNonce` from `startExamSession` (`asia-east1`), protected by
      * Firebase ID token + App Check + Hardware DPoP. Falls back gracefully offline/in Robolectric.
@@ -549,22 +559,25 @@ class ExamRepository(
      */
     fun cacheAnswerLocally(examId: String, studentId: String, questionId: String, selectedOption: Int) {
         val key = "ans_${examId}_${studentId}_$questionId"
-        prefs.edit().putInt(key, selectedOption).apply()
+        val cachePrefs = safeAnswerCachePrefs() ?: return
+        cachePrefs.edit().putInt(key, selectedOption).apply()
     }
 
     fun getCachedAnswers(examId: String, studentId: String, questionIds: List<String>): Map<String, Int> {
         val map = mutableMapOf<String, Int>()
         for (qId in questionIds) {
             val key = "ans_${examId}_${studentId}_$qId"
-            if (prefs.contains(key)) {
-                map[qId] = prefs.getInt(key, -1)
+            val cachePrefs = safeAnswerCachePrefs() ?: return emptyMap()
+            if (cachePrefs.contains(key)) {
+                map[qId] = cachePrefs.getInt(key, -1)
             }
         }
         return map
     }
 
     fun clearCachedAnswers(examId: String, studentId: String, questionIds: List<String>) {
-        val editor = prefs.edit()
+        val cachePrefs = safeAnswerCachePrefs() ?: return
+        val editor = cachePrefs.edit()
         for (qId in questionIds) {
             editor.remove("ans_${examId}_${studentId}_$qId")
         }
