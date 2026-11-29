@@ -88,7 +88,8 @@ object TeacherGpsGeofenceVerifier {
             false
         }
         val mockLegacy = location.isFromMockProvider
-        return mockApi31 || mockLegacy
+        val mockProviderName = location.provider?.contains("mock", ignoreCase = true) == true
+        return mockApi31 || mockLegacy || mockProviderName
     }
 
     /**
