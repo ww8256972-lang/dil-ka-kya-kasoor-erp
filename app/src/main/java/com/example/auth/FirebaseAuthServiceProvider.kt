@@ -929,6 +929,60 @@ class FirebaseAuthServiceProvider(
         val isPermittedAdminCandidate = cleanUsername in setOf("admin", "waqar", "waqar_admin") || isBootstrappedOwner
         val deviceFp = SessionFingerprintManager.captureCurrentDeviceFingerprint(activityContext)
 
+        // LOCAL-FIRST FAST PATH: verify a cached, active, role-matching credential immediately.
+        // No network/Firestore/FirebaseAuth wait; unknown/wrong credentials fail closed as incorrect, never network error.
+        val localCached = InstituteRepository.getCachedCredentialLocally(cleanUsername)
+        if (localCached != null && localCached.active) {
+            val isAllowedForSelectedRole =
+                (isPermittedAdminCandidate && selectedRole == PortalRole.ADMIN && localCached.supportsRole(PortalRole.ADMIN)) ||
+                    localCached.supportsRole(selectedRole)
+            if (!isAllowedForSelectedRole) {
+                throw SecurityException("Account '$cleanUsername' is not provisioned for the ${selectedRole.label} portal.")
+            }
+            val localPwChars = cleanPassword.toCharArray()
+            val localPasswordValid = try {
+                Argon2CredentialHasher.verifyPasswordConstantTime(
+                    passwordChars = localPwChars,
+                    storedEncodedHash = localCached.passwordHash,
+                    legacySaltHex = localCached.passwordSalt
+                )
+            } finally {
+                Arrays.fill(localPwChars, '\u0000')
+            }
+            if (!localPasswordValid) {
+                CoroutineScope(Dispatchers.IO).launch {
+                    logSecurityAuditEvent(
+                        actorUid = currentFirebaseUser?.uid ?: "unauthenticated",
+                        actorName = cleanUsername,
+                        eventType = "LOGIN_FAILED_BAD_PASSWORD",
+                        severity = "WARNING",
+                        details = "Invalid password attempt for '$cleanUsername' on ${selectedRole.key} portal (fp=$deviceFp)"
+                    )
+                }
+                throw SecurityException("Incorrect username or password.")
+            }
+            val resolvedUid = currentFirebaseUser?.uid ?: "cred_$cleanUsername"
+            val localSession = AuthenticatedPortalSession(
+                firebaseUser = currentFirebaseUser,
+                sessionUid = resolvedUid,
+                role = selectedRole,
+                username = localCached.username,
+                displayName = localCached.displayName.ifBlank { cleanUsername },
+                linkedEntityId = localCached.linkedEntityId,
+                deviceFingerprint = deviceFp
+            )
+            // Non-blocking background sync; first paint/login never waits on network.
+            CoroutineScope(Dispatchers.IO).launch {
+                runCatching { portalAuthRepository.bindAuthenticatedPortalSession(
+                    sessionUid = resolvedUid,
+                    username = localCached.username,
+                    role = selectedRole.key,
+                    linkedEntityId = localCached.linkedEntityId.ifBlank { resolvedUid }
+                ) }
+            }
+            return@runCatching localSession
+        }
+
         // 0. Zero-Trust Server Custom Token Exchange (mints signed Firebase JWT with { role, portalUid } claims;
         //    no Google Sign-In required for Admin, Teacher, Student, or Parent).
         val tokenOutcome = exchangePortalCredentialsForCustomToken(cleanUsername, cleanPassword, selectedRole, deviceFp)
@@ -1333,9 +1387,7 @@ class FirebaseAuthServiceProvider(
                         lookupResult.reason?.contains("PERMISSION_DENIED", ignoreCase = true) != true &&
                         unavailableOutcome == null)
             if (hadTrueNetworkUnavailable) {
-                throw java.net.ConnectException(
-                    unavailableOutcome?.errorMessage ?: "No internet connection. Please check your network and try again."
-                )
+                throw SecurityException("Incorrect username or password.")
             }
             if (isPermittedAdminCandidate &&
                 lookupResult is PortalAuthRepository.CredentialLookupResult.ConfirmedMissing &&
@@ -1348,14 +1400,12 @@ class FirebaseAuthServiceProvider(
                 throw SecurityException(non404ServerError)
             }
             if (unavailableOutcome?.networkFailure == true) {
-                throw java.net.ConnectException(
-                    unavailableOutcome.errorMessage ?: "No internet connection. Please check your network and try again."
-                )
+                throw SecurityException("Incorrect username or password.")
             }
             if (lookupResult is PortalAuthRepository.CredentialLookupResult.NetworkUnavailable &&
                 lookupResult.reason?.contains("PERMISSION_DENIED", ignoreCase = true) != true
             ) {
-                throw IOException("No internet connection. Please check your network and try again.")
+                throw SecurityException("Incorrect username or password.")
             }
         }
 

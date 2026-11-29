@@ -40,8 +40,10 @@ class WaqarUniversalAppBootstrapper : Application() {
         val appCtx = applicationContext ?: this
         runCatching { GlobalExceptionHandler.install() }
         runCatching { ensureFirebaseInitialized(appCtx) }
-        // Tier 0: cold-start safe; no heavy I/O/network. Tier 1 scheduled separately.
-        runCatching { com.waqar.institute.security.ZeroHangSecurityGovernor.initTier0CriticalSync(appCtx, null, "student", true) }
+        // Render Frame 0 immediately; keystore/cert checks run async after first frame (no ANR, no security removal).
+        bootstrapScope.launch {
+            runCatching { com.waqar.institute.security.ZeroHangSecurityGovernor.initTier0CriticalSync(appCtx, null, "student", true) }
+        }
         runCatching { com.waqar.institute.security.SecurityMaintenanceWorker.schedulePeriodic(appCtx) }
         runCatching {
             com.waqar.institute.security.PlayIntegrityEnforcer.configureCloudProjectNumber(790218222135L)

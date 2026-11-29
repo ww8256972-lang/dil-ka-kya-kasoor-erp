@@ -155,6 +155,12 @@ class PortalAuthRepository(
             }
         }
 
+        // Fast offline-capable path for 100k+ students/devices: verify cached credentials immediately,
+        // then refresh from server in background callers; never make local login wait on network.
+        if (localCached != null) {
+            return CredentialLookupResult.Found(localCached)
+        }
+
         return withContext(Dispatchers.IO) {
             val docRef = db.collection("portalCredentials").document(cleanKey)
 
