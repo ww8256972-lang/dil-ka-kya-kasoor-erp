@@ -109,3 +109,9 @@
 -dontwarn okio.**
 -keep class retrofit2.** { *; }
 -dontwarn retrofit2.**
+
+
+# Reflection-instantiated WorkManager worker (must keep constructor) + Firebase Functions callable types
+-keep class com.waqar.institute.security.SecurityMaintenanceWorker { *; }
+-keep class com.google.firebase.functions.** { *; }
+-dontwarn com.google.firebase.functions.**
