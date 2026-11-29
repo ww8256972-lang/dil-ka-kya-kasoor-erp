@@ -33,6 +33,7 @@ object RoleCapabilityGate {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val CAPABILITY_HMAC_ALIAS = "wci_role_capability_hmac_v1"
     private const val PREF_KEY_CAP_HMAC_FALLBACK = "wci_role_cap_csprng_hmac_v2"
+    val KNOWN_PORTAL_ROLES: Set<String> = setOf("ADMIN", "TEACHER", "STAFF", "STUDENT", "PARENT", "SYSTEM")
 
     @Volatile
     private var appContextRef: Context? = null
@@ -149,9 +150,10 @@ object RoleCapabilityGate {
         requiredRoles: Set<String>
     ): Boolean {
         val roleUpper = token.activeRole.trim().uppercase()
-        // FAIL-CLOSED: blank/unknown role always denies; require a known role match.
-        if (roleUpper.isBlank()) return false
-        if (requiredRoles.isNotEmpty() && roleUpper !in requiredRoles.map { it.uppercase() }) {
+        // FAIL-CLOSED: blank/unknown role, blank userId, or empty requiredRoles policy always denies.
+        if (token.userId.isBlank() || roleUpper.isBlank() || roleUpper !in KNOWN_PORTAL_ROLES) return false
+        if (requiredRoles.isEmpty()) return false
+        if (roleUpper !in requiredRoles.map { it.trim().uppercase() }) {
             return false
         }
 

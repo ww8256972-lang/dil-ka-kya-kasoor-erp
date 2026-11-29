@@ -39,6 +39,9 @@ object PrnuSensorFingerprint {
         val h = scaled.height.coerceAtLeast(4)
         val pixels = IntArray(w * h)
         runCatching { scaled.getPixels(pixels, 0, w, 0, 0, w, h) }
+        if (scaled !== bitmap && !scaled.isRecycled) {
+            scaled.recycle()
+        }
         val luminance = FloatArray(w * h) { i ->
             val px = pixels[i]
             val r = (px shr 16) and 0xFF
@@ -60,6 +63,9 @@ object PrnuSensorFingerprint {
         referencePrnuResidual: FloatArray? = null
     ): PrnuAuditResult {
         if (width < 4 || height < 4 || luminanceFrame.size < width * height) {
+            return PrnuAuditResult("", 0.0, 0.0, false)
+        }
+        if (luminanceFrame.any { !it.isFinite() }) {
             return PrnuAuditResult("", 0.0, 0.0, false)
         }
 

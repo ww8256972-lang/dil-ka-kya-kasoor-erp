@@ -63,6 +63,19 @@ object KolmogorovTouchTopology {
             )
         }
 
+        if (!sample.contactRadiusPx.isFinite() ||
+            !sample.pressure.isFinite() ||
+            !sample.prevPressure.isFinite() ||
+            !sample.gyroMicroTiltRad.isFinite()
+        ) {
+            return KolmogorovVerdict(
+                splineActivationScore = 0.0,
+                pressureDerivative = 0.0,
+                isGenuineBiomechanicalTouch = false,
+                overlayFlagsDetected = false
+            )
+        }
+
         val dtSec = (sample.deltaTimeMs.coerceAtLeast(1L)) / 1000.0
         val dPdt = abs((sample.pressure - sample.prevPressure) / dtSec)
 

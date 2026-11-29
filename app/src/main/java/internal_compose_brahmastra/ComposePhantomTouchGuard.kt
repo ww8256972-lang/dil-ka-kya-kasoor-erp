@@ -36,7 +36,8 @@ object ComposePhantomTouchGuard {
                 reason = "BLOCKED_OVERLAY_TAPJACKING"
             )
         }
-        val zeroContactArea = touchMajorPx <= 0f && touchMinorPx <= 0f && pressure <= 0f
+        val nonFiniteGeometry = !touchMajorPx.isFinite() || !touchMinorPx.isFinite() || !pressure.isFinite()
+        val zeroContactArea = nonFiniteGeometry || (touchMajorPx <= 0f && touchMinorPx <= 0f && pressure <= 0f)
         if (zeroContactArea) {
             return TouchSecurityAudit(
                 allowed = false,

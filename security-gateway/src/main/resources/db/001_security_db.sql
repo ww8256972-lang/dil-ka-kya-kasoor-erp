@@ -10,8 +10,11 @@ CREATE TABLE IF NOT EXISTS devices (
     os_patch_level  TEXT,
     enrolled_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_seen       TIMESTAMPTZ,
-    revoked_at      TIMESTAMPTZ             -- Lost/compromised device revocation timestamp
+    revoked_at      TIMESTAMPTZ,            -- Lost/compromised device revocation timestamp
+    release_cert_sha256 TEXT                -- Official APK signing cert SHA-256 (hex) from attestationApplicationId
 );
+
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS release_cert_sha256 TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_devices_user_id ON devices (user_id);
 

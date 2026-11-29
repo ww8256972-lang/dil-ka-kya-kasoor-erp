@@ -32,11 +32,13 @@ object TremorFftSentinel {
      * Appends a single live hardware `Sensor.TYPE_ACCELEROMETER` reading (`ax`, `ay`, `az` in m/s^2).
      */
     fun ingestAccelerometerEvent(ax: Float, ay: Float, az: Float) {
+        if (!ax.isFinite() || !ay.isFinite() || !az.isFinite()) return
         val magnitude = sqrt(
             ax.toDouble() * ax.toDouble() +
                 ay.toDouble() * ay.toDouble() +
                 az.toDouble() * az.toDouble()
         )
+        if (!magnitude.isFinite()) return
         synchronized(bufferLock) {
             liveRingBuffer[liveWriteCursor] = magnitude
             liveWriteCursor = (liveWriteCursor + 1) % FFT_WINDOW_SIZE
@@ -50,7 +52,7 @@ object TremorFftSentinel {
      * Ingests a batch of live hardware accelerometer magnitudes into the rolling FFT ring buffer.
      */
     fun ingestLiveBatch(magnitudes: DoubleArray) {
-        if (magnitudes.isEmpty()) return
+        if (magnitudes.isEmpty() || magnitudes.any { !it.isFinite() }) return
         synchronized(bufferLock) {
             for (m in magnitudes) {
                 liveRingBuffer[liveWriteCursor] = m
@@ -153,12 +155,23 @@ object TremorFftSentinel {
      * micro-tremor spectrum energy vs. flat-line emulators (`0.0` energy).
      */
     fun analyzeMicroTremorWindow(samples: DoubleArray): TremorSpectrumReport {
+        if (samples.isEmpty() || samples.any { !it.isFinite() }) {
+            return TremorSpectrumReport(
+                sampleCount = samples.size,
+                tremorBandEnergy = 0.0,
+                totalAcEnergy = 0.0,
+                isGenuineHumanHand = false
+            )
+        }
         val n = FFT_WINDOW_SIZE
         val paddedReal = DoubleArray(n)
         val paddedImag = DoubleArray(n)
-        val mean = if (samples.isEmpty()) 0.0 else samples.average()
+        val mean = samples.average()
+        if (!mean.isFinite()) {
+            return TremorSpectrumReport(samples.size, 0.0, 0.0, false)
+        }
         for (i in 0 until n) {
-            val raw = if (samples.isNotEmpty()) samples[i % samples.size] else 0.0
+            val raw = samples[i % samples.size]
             paddedReal[i] = raw - mean // Remove DC offset
         }
 
@@ -168,13 +181,19 @@ object TremorFftSentinel {
         var totalAcEnergy = 0.0
         for (bin in 1 until (n / 2)) {
             val mag = sqrt(paddedReal[bin] * paddedReal[bin] + paddedImag[bin] * paddedImag[bin])
+            if (!mag.isFinite()) {
+                return TremorSpectrumReport(samples.size, 0.0, 0.0, false)
+            }
             totalAcEnergy += mag
             if (bin in 1..12) {
                 tremorBandEnergy += mag
             }
         }
 
-        val genuine = tremorBandEnergy > 1e-4 && totalAcEnergy > 1e-4
+        val genuine = tremorBandEnergy.isFinite() &&
+            totalAcEnergy.isFinite() &&
+            tremorBandEnergy > 1e-4 &&
+            totalAcEnergy > 1e-4
         return TremorSpectrumReport(
             sampleCount = samples.size,
             tremorBandEnergy = tremorBandEnergy,

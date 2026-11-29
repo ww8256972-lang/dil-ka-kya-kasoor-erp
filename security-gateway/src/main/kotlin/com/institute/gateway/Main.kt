@@ -121,6 +121,8 @@ fun Application.securityGatewayModule(deps: Deps) {
                 expectedChallenge = req.nonce.toByteArray(Charsets.UTF_8),
                 submittedJwk = req.jwk,
                 trustedRootSpkiSha256 = deps.trustedAttestationRoots,
+                expectedPackageName = deps.integrity.expectedPackageName,
+                expectedReleaseCertSha256 = deps.integrity.expectedReleaseCertSha256,
             )
 
             val ecJwk = ECKey.parse(req.jwk)
@@ -139,6 +141,7 @@ fun Application.securityGatewayModule(deps: Deps) {
                     enrolledAt = Instant.now(),
                     lastSeen = Instant.now(),
                     revokedAt = null,
+                    releaseCertSha256 = attested.releaseCertSha256,
                 ),
             )
             deps.audit.log(userId, saved.id, "/v1/device/enroll", "device:${saved.id}", "ALLOW", Tier.BASIC)

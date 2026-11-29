@@ -43,7 +43,8 @@ object LorenzChaosCipher {
         sensorEntropy: Float = 0.13579f
     ): LorenzSeedState {
         val normNano = ((nanoTimestamp and 0xFFFFFL).toDouble() / 1_048_576.0).coerceIn(0.001, 0.999)
-        val normSensor = (abs(sensorEntropy.toDouble()) % 1.0).coerceIn(0.001, 0.999)
+        val safeSensor = if (sensorEntropy.isFinite()) abs(sensorEntropy.toDouble()) % 1.0 else 0.13579
+        val normSensor = if (safeSensor.isFinite()) safeSensor.coerceIn(0.001, 0.999) else 0.13579
         return LorenzSeedState(
             x0 = 0.1 + normNano * 5.0,
             y0 = 1.0 + normSensor * 5.0,
@@ -56,6 +57,13 @@ object LorenzChaosCipher {
      * (used for non-cryptographic entropy mixing / diagnostics; production encryption uses Tink AES-256-GCM AEAD).
      */
     fun generateChaoticKeystream(seed: LorenzSeedState, length: Int): ByteArray {
+        val safeLen = length.coerceIn(0, 65_536)
+        if (safeLen == 0) return ByteArray(0)
+        if (!seed.x0.isFinite() || !seed.y0.isFinite() || !seed.z0.isFinite() ||
+            abs(seed.x0) > 1_000.0 || abs(seed.y0) > 1_000.0 || abs(seed.z0) > 1_000.0
+        ) {
+            return ByteArray(0)
+        }
         var x = seed.x0
         var y = seed.y0
         var z = seed.z0
@@ -68,12 +76,14 @@ object LorenzChaosCipher {
         repeat(100) {
             val next = rk4Step(x, y, z, ::dx, ::dy, ::dz)
             x = next[0]; y = next[1]; z = next[2]
+            if (!x.isFinite() || !y.isFinite() || !z.isFinite()) return ByteArray(0)
         }
 
-        val out = ByteArray(length.coerceAtLeast(0))
+        val out = ByteArray(safeLen)
         for (i in out.indices) {
             val next = rk4Step(x, y, z, ::dx, ::dy, ::dz)
             x = next[0]; y = next[1]; z = next[2]
+            if (!x.isFinite() || !y.isFinite() || !z.isFinite()) return ByteArray(0)
             val fracX = abs(x * 10_000.0) - floor(abs(x * 10_000.0))
             val fracY = abs(y * 10_000.0) - floor(abs(y * 10_000.0))
             val fracZ = abs(z * 10_000.0) - floor(abs(z * 10_000.0))

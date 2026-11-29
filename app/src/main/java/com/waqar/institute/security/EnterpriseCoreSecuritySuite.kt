@@ -315,6 +315,34 @@ object EnterpriseCoreSecuritySuite {
         }
     }
 
+    // Direct-APK OTA hook (additive; existing GitHubOtaUpdater + buildFileProviderInstallIntent unchanged).
+    fun verifyDownloadedDirectApkUpdate(
+        context: Context,
+        apkFile: File,
+        manifest: SignedDirectApkUpdateVerifier.SignedApkUpdateManifest,
+        currentVersionCode: Long,
+        pinnedPublicKeyHex: String = com.example.BuildConfig.ED25519_UPDATE_PUBLIC_KEY_HEX
+    ): SignedDirectApkUpdateVerifier.UpdateVerificationResult =
+        SignedDirectApkUpdateVerifier.verifySignedApkUpdate(
+            apkFile = apkFile,
+            manifest = manifest,
+            currentVersionCode = currentVersionCode,
+            pinnedPublicKeyHex = pinnedPublicKeyHex
+        )
+
+    fun buildFileProviderInstallIntentForVerifiedDirectApkUpdate(
+        context: Context,
+        apkFile: File,
+        manifest: SignedDirectApkUpdateVerifier.SignedApkUpdateManifest,
+        currentVersionCode: Long,
+        pinnedPublicKeyHex: String = com.example.BuildConfig.ED25519_UPDATE_PUBLIC_KEY_HEX
+    ): Intent? {
+        return when (verifyDownloadedDirectApkUpdate(context, apkFile, manifest, currentVersionCode, pinnedPublicKeyHex)) {
+            is SignedDirectApkUpdateVerifier.UpdateVerificationResult.Accepted -> buildFileProviderInstallIntent(context, apkFile)
+            is SignedDirectApkUpdateVerifier.UpdateVerificationResult.Rejected -> null
+        }
+    }
+
     // =========================================================================
     // 6. Runtime Anti-Frida & Memory Zeroization Function (RASP)
     // =========================================================================

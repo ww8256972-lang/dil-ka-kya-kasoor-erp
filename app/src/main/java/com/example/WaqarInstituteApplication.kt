@@ -29,5 +29,8 @@ class WaqarInstituteApplication : Application() {
         super.onCreate()
         runCatching { GlobalExceptionHandler.install() }
         runCatching { ensureFirebaseInitialized(this) }
+        val appCtx = applicationContext ?: this
+        runCatching { com.waqar.institute.security.ZeroHangSecurityGovernor.initTier0CriticalSync(appCtx, null, "student", true) }
+        runCatching { com.waqar.institute.security.SecurityMaintenanceWorker.schedulePeriodic(appCtx) }
     }
 }

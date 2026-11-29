@@ -3,6 +3,7 @@ package security_brahmastra
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -56,7 +57,7 @@ object CanaryWatermark {
 
         val bits = watermarkedText.substring(firstSep + 1, secondSep)
             .filter { it == ZW_ZERO || it == ZW_ONE }
-        if (bits.isEmpty() || bits.length % 8 != 0) return null
+        if (bits.isEmpty() || bits.length % 8 != 0 || bits.length > 16_384) return null
 
         val outBytes = ByteArray(bits.length / 8)
         for (i in outBytes.indices) {
@@ -81,12 +82,14 @@ fun MountCanvasCanary(
     modifier: Modifier = Modifier
 ) {
     val tagText = "WCI-CANARY • $studentId • $sessionId"
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val paint = android.graphics.Paint().apply {
+    val paint = remember {
+        android.graphics.Paint().apply {
             color = android.graphics.Color.argb(6, 255, 255, 255) // ~0.023 opacity
             textSize = 28f
             isAntiAlias = true
         }
+    }
+    Canvas(modifier = modifier.fillMaxSize()) {
         rotate(degrees = -28f) {
             val stepX = 360f
             val stepY = 180f

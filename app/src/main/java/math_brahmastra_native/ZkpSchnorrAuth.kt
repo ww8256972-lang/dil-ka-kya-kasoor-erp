@@ -3,6 +3,7 @@ package math_brahmastra_native
 import java.math.BigInteger
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 4. `math_brahmastra_native/ZkpSchnorrAuth.kt`
@@ -26,6 +27,10 @@ object ZkpSchnorrAuth {
     val PRIME_P: BigInteger = BigInteger(P_HEX, 16)
     val SUBGROUP_Q: BigInteger = PRIME_P.subtract(BigInteger.ONE).divide(BigInteger.valueOf(2L))
     val GENERATOR_G: BigInteger = BigInteger.valueOf(2L)
+
+    private const val MAX_CONSUMED_CHALLENGES = 4096
+    // Thread-safe challenge-nonce replay protection; bounded cap -> memory never leaks.
+    private val consumedChallengeNonces: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     data class SchnorrZeroKnowledgeProof(
         val publicKeyYHex: String,
@@ -74,24 +79,51 @@ object ZkpSchnorrAuth {
         publicKeyHex: String,
         commitmentHex: String,
         responseHex: String,
-        challengeNonce: String
+        challengeNonce: String,
+        rejectReplay: Boolean = true
     ): Boolean {
         return runCatching {
+            val cleanChallenge = challengeNonce.trim()
+            if (cleanChallenge.isBlank()) return false
+            if (rejectReplay && consumedChallengeNonces.contains(cleanChallenge)) return false
             val y = BigInteger(publicKeyHex, 16)
             val t = BigInteger(commitmentHex, 16)
             val s = BigInteger(responseHex, 16)
-            // FAIL-CLOSED: reject trivial/degenerate commitments t==0 / t==1, out-of-range values,
-            // invalid public key, and out-of-range response. No trivial-proof forgery.
+            // FAIL-CLOSED: reject trivial/degenerate commitments (t==0, t==1), trivial public key (y==1),
+            // small-subgroup order-2 elements (y == p-1 / t == p-1), and out-of-range values.
             if (t.signum() <= 0 || t == BigInteger.ONE || t >= PRIME_P) return false
-            if (y.signum() <= 0 || y >= PRIME_P) return false
+            if (y.signum() <= 0 || y == BigInteger.ONE || y >= PRIME_P) return false
             if (s.signum() < 0 || s >= SUBGROUP_Q) return false
-            val c = computeFiatShamirChallenge(y, t, challengeNonce)
+            if (y.modPow(SUBGROUP_Q, PRIME_P) != BigInteger.ONE) return false
+            if (t.modPow(SUBGROUP_Q, PRIME_P) != BigInteger.ONE) return false
+            val c = computeFiatShamirChallenge(y, t, cleanChallenge)
 
             // Check g^s mod p == (T * Y^c) mod p
             val lhs = GENERATOR_G.modPow(s, PRIME_P)
             val rhs = t.multiply(y.modPow(c, PRIME_P)).mod(PRIME_P)
-            lhs == rhs
+            val verified = lhs == rhs
+            if (verified && rejectReplay) {
+                trimConsumedChallenges()
+                if (!consumedChallengeNonces.add(cleanChallenge)) return false
+            }
+            verified
         }.getOrDefault(false)
+    }
+
+    fun resetReplayCacheForTests() {
+        consumedChallengeNonces.clear()
+    }
+
+    private fun trimConsumedChallenges() {
+        while (consumedChallengeNonces.size >= MAX_CONSUMED_CHALLENGES) {
+            val it = consumedChallengeNonces.iterator()
+            if (!it.hasNext()) return
+            it.next()
+            runCatching { it.remove() }.onFailure {
+                val first = consumedChallengeNonces.firstOrNull() ?: return
+                consumedChallengeNonces.remove(first)
+            }
+        }
     }
 
     private fun computeFiatShamirChallenge(

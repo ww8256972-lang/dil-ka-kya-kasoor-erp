@@ -15,12 +15,15 @@ object CodingSandboxCage {
     private val FORBIDDEN_AST_PATTERNS = listOf(
         Regex("""\bRuntime\s*\.\s*getRuntime\b"""),
         Regex("""\bProcessBuilder\b"""),
+        Regex("""\bDexClassLoader\b"""),
         Regex("""\bSystem\s*\.\s*(exit|load|loadLibrary)\b"""),
         Regex("""\bjava\s*\.\s*lang\s*\.\s*reflect\b"""),
         Regex("""\bClass\s*\.\s*forName\b"""),
-        Regex("""\bimport\s+(os|subprocess|socket|shutil|ctypes|pty)\b"""),
-        Regex("""\b(__import__|eval|exec|open)\s*\("""),
-        Regex("""\b(fetch|XMLHttpRequest|WebSocket|localStorage|indexedDB)\b"""),
+        Regex("""\b(?:import|from)\s+(os|sys|subprocess|socket|shutil|ctypes|pty)\b"""),
+        Regex("""\bsys\s*\.\s*(exit|modules)\b"""),
+        Regex("""\b(__import__|__builtins__|__subclasses__|getattr|eval|exec|open)\s*(?:\(|$)"""),
+        Regex("""\b(fetch|XMLHttpRequest|WebSocket|localStorage|indexedDB|sendBeacon)\b"""),
+        Regex("""(?i)\b(document\s*\.\s*cookie|window\s*\.\s*(top|parent)|javascript\s*:|file://|content://)"""),
         Regex("""while\s*\(\s*true\s*\)|while\s+True\s*:""")
     )
 
@@ -37,8 +40,9 @@ object CodingSandboxCage {
     }
 
     fun scanSourceCodeAst(sourceCode: String): AstScanReport {
+        val normalized = sourceCode.replace("\\\r\n", "").replace("\\\n", "")
         for (regex in FORBIDDEN_AST_PATTERNS) {
-            val match = regex.find(sourceCode)
+            val match = regex.find(normalized)
             if (match != null) {
                 return AstScanReport(
                     isSafeToExecute = false,
@@ -54,6 +58,7 @@ object CodingSandboxCage {
         timeoutMs: Long = 2_500L,
         block: suspend () -> T
     ): CagedExecutionResult<T> {
+        val safeTimeoutMs = timeoutMs.coerceIn(100L, 15_000L)
         val scan = scanSourceCodeAst(sourceCode)
         if (!scan.isSafeToExecute) {
             return CagedExecutionResult.BlockedByAstScanner(scan.violatedRule ?: "AST_POLICY_VIOLATION")
@@ -61,7 +66,7 @@ object CodingSandboxCage {
         val startMs = System.currentTimeMillis()
         return try {
             val out = withContext(Dispatchers.Default) {
-                withTimeout(timeoutMs) {
+                withTimeout(safeTimeoutMs) {
                     block()
                 }
             }
@@ -70,7 +75,7 @@ object CodingSandboxCage {
                 elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
             )
         } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
-            CagedExecutionResult.TimedOut(timeoutMs)
+            CagedExecutionResult.TimedOut(safeTimeoutMs)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {

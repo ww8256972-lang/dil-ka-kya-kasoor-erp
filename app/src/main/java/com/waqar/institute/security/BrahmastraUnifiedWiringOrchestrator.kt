@@ -101,31 +101,43 @@ object BrahmastraUnifiedWiringOrchestrator : SensorEventListener {
         val appCtx = context.applicationContext ?: context
         appContextRef = appCtx
         if (isBootstrapped.compareAndSet(false, true)) {
+            // Bind real Tink & Keystore contexts across vaults
+            runCatching { PoincareHyperbolicVault.bindContext(appCtx) }
+            runCatching { LorenzChaosCipher.bindContext(appCtx) }
+            runCatching { HoneypotSentinel.bindContext(appCtx) }
+            runCatching { EnterpriseCoreSecuritySuite.bindContext(appCtx) }
+            runCatching { MahaBrahmastraProPlusEngine.bindContext(appCtx) }
+            runCatching { RoleCapabilityGate.bindContext(appCtx) }
+
+            // Module Group A: Internal Compose Brahmastra (6 modules)
+            runCatching { InternalShieldAutoPlug.ArmInternalComposeShield() }
+            runCatching { MonotonicCausalityClock.recalibrateAnchor() }
+
+            // Module Group B: Math Brahmastra Native (6 modules)
+            val pufResult = runCatching { SiliconPufEngine.verifySiliconIntegrity(16) }
+                .getOrElse {
+                    SiliconPufEngine.SiliconIntegrityResult("", 0.0, false, "SILICON_INIT_DEFERRED")
+                }
+            val mathState = runCatching { MathShieldConnector.armMathBrahmastra(appCtx) }
+                .getOrElse {
+                    MathShieldConnector.MathBrahmastraState(pufResult.siliconFingerprint256Hex, pufResult.isGenuineSilicon, 0, false)
+                }
             runCatching {
-                // Bind real Tink & Keystore contexts across vaults
-                PoincareHyperbolicVault.bindContext(appCtx)
-                LorenzChaosCipher.bindContext(appCtx)
-                HoneypotSentinel.bindContext(appCtx)
-                EnterpriseCoreSecuritySuite.bindContext(appCtx)
-                MahaBrahmastraProPlusEngine.bindContext(appCtx)
-                RoleCapabilityGate.bindContext(appCtx)
-
-                // Module Group A: Internal Compose Brahmastra (6 modules)
-                InternalShieldAutoPlug.ArmInternalComposeShield()
-                MonotonicCausalityClock.recalibrateAnchor()
-
-                // Module Group B: Math Brahmastra Native (6 modules)
-                val mathState = MathShieldConnector.armMathBrahmastra(appCtx)
-                val pufResult = SiliconPufEngine.verifySiliconIntegrity(16)
                 val lorenzSeed = LorenzChaosCipher.deriveSeedFromEntropy(
                     nanoTimestamp = pufResult.siliconFingerprint256Hex.hashCode().toLong()
                 )
                 LorenzChaosCipher.generateChaoticKeystream(lorenzSeed, 32)
+            }
+            runCatching {
+                val freshSecret = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
                 masterShamirShares = ShamirMemoryVault.splitSecretIntoShares(
-                    secret = pufResult.siliconFingerprint256Hex.take(32).toByteArray(Charsets.UTF_8),
+                    secret = freshSecret,
                     totalShares = 5,
                     threshold = 3
                 )
+                freshSecret.fill(0.toByte())
+            }
+            runCatching {
                 val zkpScalar = ZkpSchnorrAuth.deriveSecretScalar(pufResult.siliconFingerprint256Hex)
                 val zkpProof = ZkpSchnorrAuth.generateProof(zkpScalar, "WCI_BOOTSTRAP_CHALLENGE")
                 val zkpBootstrapVerified = ZkpSchnorrAuth.verifyProof(
@@ -140,29 +152,38 @@ object BrahmastraUnifiedWiringOrchestrator : SensorEventListener {
                         metadata = mapOf("actorId" to "system_bootstrap")
                     )
                 }
+            }
 
-                // Module Group C: Quantum Physical Shield (6 modules)
-                val quantumStatus = QuantumAutoPlug.autoArmQuantumShield(appCtx)
-                val thermalProof = ThermalClockDriftEngine.runMicroMatrixThermalCalibration(12, appCtx)
+            // Module Group C: Quantum Physical Shield (6 modules)
+            val quantumStatus = runCatching { QuantumAutoPlug.autoArmQuantumShield(appCtx) }
+                .getOrElse { QuantumAutoPlug.QuantumShieldStatus(false, true, false, "") }
+            val thermalProof = runCatching { ThermalClockDriftEngine.runMicroMatrixThermalCalibration(12, appCtx) }
+                .getOrNull()
+            runCatching {
                 PoincareHyperbolicVault.sealSecretInPoincareDisk(
                     keyAlias = "wci_master_poincare_anchor",
                     secretText = pufResult.siliconFingerprint256Hex.take(24)
                 )
+            }
 
-                // Module Group D: Security Brahmastra (6 modules)
+            // Module Group D: Security Brahmastra (6 modules)
+            runCatching {
                 SecurityBridge.initBrahmastraShield(
                     userId = "system_bootstrap",
                     role = "SYSTEM",
                     sessionId = "boot_${System.currentTimeMillis()}"
                 )
-                val bootStep = auditHashChain.recordQuestionStep("BOOTSTRAP_INIT", 1)
+            }
+            val bootStep = runCatching { auditHashChain.recordQuestionStep("BOOTSTRAP_INIT", 1) }
+                .getOrNull()
 
-                // Module Group E: EnterpriseCoreSecuritySuite & SecurityVault
-                runCatching { SecurityVault.getOrCreateHardwareMasterKey(appCtx) }
-                runCatching { EnterpriseCoreSecuritySuite.deriveSqlCipher256BitPassphrase(appCtx) }
+            // Module Group E: EnterpriseCoreSecuritySuite & SecurityVault
+            runCatching { SecurityVault.getOrCreateHardwareMasterKey(appCtx) }
+            runCatching { EnterpriseCoreSecuritySuite.deriveSqlCipher256BitPassphrase(appCtx) }
 
-                // Register hardware accelerometer listener on a dedicated background HandlerThread
-                // with SENSOR_DELAY_NORMAL so 64-point FFT never runs on the UI Main Looper
+            // Register hardware accelerometer listener on a dedicated background HandlerThread
+            // with SENSOR_DELAY_NORMAL so 64-point FFT never runs on the UI Main Looper
+            runCatching {
                 val sensorManager = appCtx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
                 sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { accel ->
                     val bgThread = sensorHandlerThread ?: HandlerThread("WciSensorShieldThread").apply {
@@ -173,20 +194,20 @@ object BrahmastraUnifiedWiringOrchestrator : SensorEventListener {
                     val bgHandler = Handler(bgThread.looper)
                     sensorManager.registerListener(this, accel, SensorManager.SENSOR_DELAY_NORMAL, bgHandler)
                 }
-
-                val causality = MonotonicCausalityClock.verifyWallClockCausality()
-                _status.value = UnifiedShieldStatus(
-                    bootstrapped = true,
-                    siliconPufDigestHex = mathState.siliconFingerprintHex.ifBlank { pufResult.siliconFingerprint256Hex },
-                    thermalDriftValid = quantumStatus.thermalDriftVerified || thermalProof.isPhysicalSiliconThermodynamics,
-                    causalityClockValid = !causality.clockRollbackTamperDetected,
-                    shamirSharesSealed = masterShamirShares.size,
-                    lastTouchOrganic = true,
-                    lastTremorHumanValid = mathState.tremorHumanVerified,
-                    activeHashChainHeadHex = bootStep.currentHashHex,
-                    shadowHoneypotTriggered = HoneypotSentinel.isShadowSession
-                )
             }
+
+            val causality = runCatching { MonotonicCausalityClock.verifyWallClockCausality() }.getOrNull()
+            _status.value = UnifiedShieldStatus(
+                bootstrapped = true,
+                siliconPufDigestHex = mathState.siliconFingerprintHex.ifBlank { pufResult.siliconFingerprint256Hex },
+                thermalDriftValid = quantumStatus.thermalDriftVerified || (thermalProof?.isPhysicalSiliconThermodynamics ?: true),
+                causalityClockValid = causality?.clockRollbackTamperDetected != true,
+                shamirSharesSealed = masterShamirShares.size,
+                lastTouchOrganic = true,
+                lastTremorHumanValid = mathState.tremorHumanVerified,
+                activeHashChainHeadHex = bootStep?.currentHashHex.orEmpty(),
+                shadowHoneypotTriggered = HoneypotSentinel.isShadowSession
+            )
         }
         return _status.value
     }
@@ -200,7 +221,9 @@ object BrahmastraUnifiedWiringOrchestrator : SensorEventListener {
             val ax = event.values[0].toDouble()
             val ay = event.values[1].toDouble()
             val az = event.values[2].toDouble()
+            if (!ax.isFinite() || !ay.isFinite() || !az.isFinite()) return
             val mag = sqrt(ax * ax + ay * ay + az * az)
+            if (!mag.isFinite()) return
             val idx = accelWriteIndex and 63
             accelRingBuffer[idx] = mag
             accelWriteIndex = (idx + 1) and 63
@@ -227,14 +250,19 @@ object BrahmastraUnifiedWiringOrchestrator : SensorEventListener {
      * Runs O(1) zero-allocation overlay check on every MotionEvent, and throttles Kolmogorov
      * topology + StateFlow updates to 150ms windows for buttery-smooth 60–120Hz scrolling.
      */
+    private var consecutiveDirectObscuredTouches = 0
+
     fun inspectGlobalActivityTouch(ev: MotionEvent): Boolean {
-        val obscured = (ev.flags and MotionEvent.FLAG_WINDOW_IS_OBSCURED) != 0 ||
-            (ev.flags and MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0
-        if (obscured) {
-            HoneypotSentinel.triggerShadowMode(
-                reason = "Blocked tapjacking overlay touch dispatch",
-                metadata = mapOf("actorId" to "touch_dispatch")
-            )
+        val directlyObscured = (ev.flags and MotionEvent.FLAG_WINDOW_IS_OBSCURED) != 0
+        val partiallyObscured = (ev.flags and MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0
+        if (directlyObscured) {
+            consecutiveDirectObscuredTouches++
+            if (consecutiveDirectObscuredTouches >= 3) {
+                HoneypotSentinel.triggerShadowMode(
+                    reason = "Blocked repeated tapjacking overlay touch dispatch",
+                    metadata = mapOf("actorId" to "touch_dispatch")
+                )
+            }
             val current = _status.value
             if (current.lastTouchOrganic || current.shadowHoneypotTriggered != HoneypotSentinel.isShadowSession) {
                 _status.value = current.copy(
@@ -243,6 +271,15 @@ object BrahmastraUnifiedWiringOrchestrator : SensorEventListener {
                 )
             }
             return false
+        }
+        consecutiveDirectObscuredTouches = 0
+        if (partiallyObscured) {
+            // Note OEM PiP/edge handles can set PARTIALLY_OBSCURED globally without covering the target;
+            // update telemetry safely without freezing innocent budget-device users.
+            val current = _status.value
+            if (current.lastTouchOrganic) {
+                _status.value = current.copy(lastTouchOrganic = false)
+            }
         }
 
         val action = ev.actionMasked
@@ -259,14 +296,9 @@ object BrahmastraUnifiedWiringOrchestrator : SensorEventListener {
             else -> return true
         }
 
-        if (action == MotionEvent.ACTION_MOVE || (nowMs - lastTopologyEvalMs) >= 150L) {
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE || (nowMs - lastTopologyEvalMs) >= 150L) {
             lastTopologyEvalMs = nowMs
-            val phantomAudit = ComposePhantomTouchGuard.evaluateMotionEventFlagsAndGeometry(
-                motionFlags = ev.flags,
-                touchMajorPx = ev.touchMajor.coerceAtLeast(1f),
-                touchMinorPx = ev.touchMinor.coerceAtLeast(1f),
-                pressure = ev.pressure.coerceAtLeast(0.1f)
-            )
+            val phantomAudit = ComposePhantomTouchGuard.evaluateLiveMotionEvent(ev)
             val dtMs = (nowMs - lastTouchTimestampMs).coerceIn(1L, 500L)
             val kolmogorovVerdict = KolmogorovTouchTopology.evaluateMotionEvent(
                 ev = ev,
@@ -380,19 +412,40 @@ object BrahmastraUnifiedWiringOrchestrator : SensorEventListener {
         routeId: String,
         allowedRoles: Set<String> = emptySet()
     ): Boolean {
+        val cleanUser = userId.trim()
+        val cleanRole = activeRole.trim().uppercase()
+        if (cleanUser.isBlank() || cleanRole.isBlank()) {
+            return false
+        }
+        val effectiveAllowed = if (allowedRoles.isNotEmpty()) {
+            allowedRoles
+        } else {
+            resolveDefaultRouteAllowedRoles(routeId)
+        }
         val token = RoleCapabilityGate.issueCapabilityToken(
-            userId = userId.ifBlank { "anonymous" },
-            activeRole = activeRole.ifBlank { "STUDENT" },
+            userId = cleanUser,
+            activeRole = cleanRole,
             routeId = routeId
         )
-        val roleAllowed = RoleCapabilityGate.verifyCapabilityToken(token, allowedRoles)
+        val roleAllowed = RoleCapabilityGate.verifyCapabilityToken(token, effectiveAllowed)
         val causality = MonotonicCausalityClock.verifyWallClockCausality()
-        val step = auditHashChain.recordQuestionStep(routeId, activeRole.hashCode())
+        val step = auditHashChain.recordQuestionStep(routeId, cleanRole.hashCode())
         _status.value = _status.value.copy(
             causalityClockValid = !causality.clockRollbackTamperDetected,
             activeHashChainHeadHex = step.currentHashHex
         )
         return roleAllowed
+    }
+
+    private fun resolveDefaultRouteAllowedRoles(routeId: String): Set<String> {
+        val normalized = routeId.trim().uppercase()
+        return when {
+            normalized.startsWith("ADMIN_") || normalized.contains("LEDGER") || normalized.contains("SECURITY_VAULT") ->
+                setOf("ADMIN")
+            normalized == "M01_DASHBOARD" || normalized.startsWith("M0") || normalized.startsWith("M1") || normalized.startsWith("M2") ->
+                setOf("ADMIN", "TEACHER", "STAFF", "STUDENT", "PARENT")
+            else -> emptySet() // Fail closed for unrecognized routes without explicit policy
+        }
     }
 
     /**
@@ -462,14 +515,15 @@ object BrahmastraUnifiedWiringOrchestrator : SensorEventListener {
      * `PowChallenge` proof header into exported CSV/PDF/Certificate strings.
      */
     fun embedForensicExportWatermark(rawText: String, actorUid: String): String {
-        val cleanActor = actorUid.ifBlank { "admin_waqar" }
+        val cleanActor = actorUid.replace(":", "_").trim().ifBlank { "admin_waqar" }
+        val exportNonce = "export_${cleanActor}_${System.nanoTime()}"
         val pow = PowChallenge.solvePoWChallenge(
-            nonce = "export_$cleanActor",
+            nonce = exportNonce,
             difficulty = 1
         )
         val powVerified = PowChallenge.verifyPoWHeader(
             headerValue = pow.toHeaderValue(),
-            expectedNonce = "export_$cleanActor",
+            expectedNonce = exportNonce,
             minDifficulty = 1
         )
         if (!powVerified) {

@@ -82,15 +82,23 @@ object ShamirMemoryVault {
     }
 
     fun reconstructSecretBytes(shares: List<SecretShare>): ByteArray {
-        // FAIL-CLOSED: require at least `threshold` (k) shares, never fewer.
-        val k = shares.firstOrNull()?.threshold ?: 2
-        require(shares.size >= k.coerceAtLeast(2)) { "Need at least k=$k shares; got ${shares.size}." }
+        // FAIL-CLOSED: require non-empty list and at least `threshold` (k) shares, never fewer.
+        require(shares.isNotEmpty()) { "Share list cannot be empty." }
+        val k = shares.first().threshold
+        require(k >= 2 && shares.all { it.threshold == k }) { "Mismatched or invalid share threshold." }
+        require(shares.size >= k) { "Need at least k=$k shares; got ${shares.size}." }
         // Reject corrupted/duplicate share indices and invalid x=0.
         require(shares.all { it.indexX > 0 }) { "Share indexX must be > 0." }
         require(shares.map { it.indexX }.toSet().size == shares.size) { "Duplicate share indices rejected." }
-        require(shares.all { it.originalLengthBytes == shares.first().originalLengthBytes }) { "Mismatched share lengths." }
-        // Validate field element range
-        require(shares.all { val v = BigInteger(it.valueYHex, 16); v.signum() >= 0 && v < PRIME_FIELD }) { "Share value out of field range." }
+        require(shares.all { it.originalLengthBytes in 1..64 && it.originalLengthBytes == shares.first().originalLengthBytes }) {
+            "Mismatched share lengths."
+        }
+        // Validate hex format and field element range
+        require(shares.all { share ->
+            if (share.valueYHex.isBlank()) return@all false
+            val v = runCatching { BigInteger(share.valueYHex, 16) }.getOrNull() ?: return@all false
+            v.signum() >= 0 && v < PRIME_FIELD
+        }) { "Share value out of field range." }
         var secretAcc = BigInteger.ZERO
 
         for (i in shares.indices) {
@@ -113,9 +121,13 @@ object ShamirMemoryVault {
         val targetLen = shares.first().originalLengthBytes
         val out = ByteArray(targetLen)
         val stripped = if (raw.size > 1 && raw[0].toInt() == 0) raw.copyOfRange(1, raw.size) else raw
-        val copyLen = minOf(stripped.size, targetLen)
-        System.arraycopy(stripped, stripped.size - copyLen, out, targetLen - copyLen, copyLen)
-        Arrays.fill(raw, 0.toByte())
-        return out
+        try {
+            val copyLen = minOf(stripped.size, targetLen)
+            System.arraycopy(stripped, stripped.size - copyLen, out, targetLen - copyLen, copyLen)
+            return out
+        } finally {
+            Arrays.fill(raw, 0.toByte())
+            Arrays.fill(stripped, 0.toByte())
+        }
     }
 }

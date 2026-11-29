@@ -64,7 +64,7 @@ object MahaBrahmastraProPlusEngine {
         "libfrida",
         "xposedbridge",
         "lsposed",
-        "edxp",
+        "edxposed",
         "zygisk",
         "riru",
         "libsubstrate",
@@ -135,13 +135,14 @@ object MahaBrahmastraProPlusEngine {
             if (line.isEmpty()) continue
             val lower = line.lowercase(Locale.US)
             val isExecutable = lower.contains(" r-xp ") || lower.contains(" rwxp ")
+            val pathPart = line.substringAfterLast(' ', "").trim()
+            val lowerPath = pathPart.lowercase(Locale.US)
             if (isExecutable) {
                 execCount++
-                val pathPart = line.substringAfterLast(' ', "").trim()
                 digest.update(pathPart.toByteArray(Charsets.UTF_8))
             }
             for (marker in SUSPICIOUS_MEMORY_HOOK_MARKERS) {
-                if (lower.contains(marker)) {
+                if (lowerPath.contains(marker) || (lower.contains(" rwxp ") && lower.contains(marker))) {
                     suspicious.add(marker)
                 }
             }
@@ -289,12 +290,15 @@ object MahaBrahmastraProPlusEngine {
      * Issues a single-use cryptographic envelope with a CSPRNG 128-bit nonce, strictly increasing
      * persisted monotonic counter, and Keystore HMAC-SHA256 seal.
      */
+    @Synchronized
     fun issueSignedActionEnvelope(
         actionType: String,
         actorId: String,
         payloadJson: String,
         nowEpochMs: Long = System.currentTimeMillis()
     ): SignedActionEnvelope {
+        val cleanAction = actionType.replace("|", "_").trim()
+        val cleanActor = actorId.replace("|", "_").trim()
         hydrateRule8StateFromPrefs(boundAppContext)
         val nonceBytes = ByteArray(16)
         SecureRandom().nextBytes(nonceBytes)
@@ -302,11 +306,11 @@ object MahaBrahmastraProPlusEngine {
         val counter = monotonicCounter.incrementAndGet()
         persistRule8StateToPrefs(actorId = null, actorCounter = null, nowEpochMs = nowEpochMs)
         val payloadDigestHex = sha256Hex(payloadJson)
-        val canonical = "$actionType|$actorId|$payloadDigestHex|$nonceHex|$counter|$nowEpochMs"
+        val canonical = "$cleanAction|$cleanActor|$payloadDigestHex|$nonceHex|$counter|$nowEpochMs"
         val hmacSealHex = computeKeystoreHmacHex(canonical)
         return SignedActionEnvelope(
-            actionType = actionType,
-            actorId = actorId,
+            actionType = cleanAction,
+            actorId = cleanActor,
             payloadDigestHex = payloadDigestHex,
             nonceHex = nonceHex,
             monotonicCounter = counter,
@@ -325,6 +329,12 @@ object MahaBrahmastraProPlusEngine {
         expectedPayloadJson: String,
         nowEpochMs: Long = System.currentTimeMillis()
     ): Boolean {
+        if (envelope.nonceHex.isBlank() || envelope.actorId.isBlank() || envelope.actionType.isBlank()) {
+            return false
+        }
+        if (envelope.actionType.contains('|') || envelope.actorId.contains('|') || envelope.monotonicCounter <= 0L) {
+            return false
+        }
         hydrateRule8StateFromPrefs(boundAppContext)
         if (kotlin.math.abs(nowEpochMs - envelope.timestampEpochMs) > ENVELOPE_WINDOW_MS) {
             return false
@@ -390,7 +400,7 @@ object MahaBrahmastraProPlusEngine {
             editor?.putString(key, freshTrap)
             editor?.putString("$CANARY_EXPECTED_PREFIX$key", freshTrap)
         }
-        editor?.commit()
+        editor?.apply()
     }
 
     fun simulateCanaryTamperForTest(context: Context?, key: String, tamperedValue: String) {
@@ -399,7 +409,7 @@ object MahaBrahmastraProPlusEngine {
             val prefs = (context ?: boundAppContext)?.let {
                 HardwareKeystoreVault.openEncryptedPreferences(it.applicationContext ?: it)
             }
-            prefs?.edit()?.putString(key, tamperedValue)?.commit()
+            prefs?.edit()?.putString(key, tamperedValue)?.apply()
         }
     }
 
@@ -417,11 +427,13 @@ object MahaBrahmastraProPlusEngine {
                 ?: canaryExpectedFallback[key]
             val actual = runCatching { prefs?.getString(key, null) }.getOrNull()
                 ?: canaryStoreFallback[key]
-            if (expected == null || actual == null) {
+            if (expected == null && actual == null) {
                 initializeCanaryHoneypotVault(context)
                 return CanaryAuditResult(intact = true, triggeredTrapKey = null, alertMessage = null)
             }
-            if (!MessageDigest.isEqual(actual.toByteArray(Charsets.UTF_8), expected.toByteArray(Charsets.UTF_8))) {
+            if (expected == null || actual == null ||
+                !MessageDigest.isEqual(actual.toByteArray(Charsets.UTF_8), expected.toByteArray(Charsets.UTF_8))
+            ) {
                 val msg = "CRITICAL_HONEYPOT_TRIGGERED: Decoy canary key '$key' was modified or probed in local vault."
                 runCatching {
                     security_brahmastra.HoneypotSentinel.triggerShadowMode(

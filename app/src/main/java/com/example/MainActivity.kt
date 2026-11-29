@@ -95,6 +95,9 @@ class MainActivity : ComponentActivity() {
         runCatching { SkiaGpuRenderOptimizer.enableHighRefreshRateGpuPipeline(this) }
         runCatching { window.decorView.filterTouchesWhenObscured = true }
 
+        // Tier 0: cold-start safe, no heavy I/O; FLAG_SECURE + keystore + fast cert check.
+        runCatching { com.waqar.institute.security.ZeroHangSecurityGovernor.initTier0CriticalSync(applicationContext, this, "student", true) }
+
         // 2. Render Compose UI immediately on Frame 0 (prevents 3-4 second black screen on startup)
         enableEdgeToEdge()
         setContent {
@@ -117,8 +120,14 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // 4. Execute heavy RASP, StrongBox TEE KeyStore, ZIP integrity & WorkManager initialization on background IO thread
+        // 4. Tier 1 deferred after first frame on bounded dispatcher; heavy RASP/Keystore/ZIP/native
+        //    initialization is off-main-thread. Lightweight frame-jank + thermal monitor attached.
         val appCtx = applicationContext
+        window.decorView.post {
+            runCatching { com.waqar.institute.security.ZeroHangSecurityGovernor.armTier1BackgroundAsync(appCtx, lifecycleScope) }
+            runCatching { com.waqar.institute.security.ZeroHangSecurityGovernor.attachFrameJankMonitor(window.decorView, appCtx) }
+            runCatching { com.waqar.institute.security.SecurityMaintenanceWorker.schedulePeriodic(appCtx) }
+        }
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
                 RaspAndRootShieldManager.initializeShield(
@@ -143,7 +152,7 @@ class MainActivity : ComponentActivity() {
             runCatching { AntiHookManager.runComprehensiveHookScan() }
             runCatching { VirtualSpaceShield.evaluateEnvironment(appCtx) }
             runCatching { TeeSecurityManager.inspectHardwareKeyAttestation(appCtx) }
-            runCatching { com.waqar.institute.security.BrahmastraUnifiedWiringOrchestrator.bootstrapAll26BrahmastraModules(appCtx) }
+            // Brahmastra 26-module arming delegated to ZeroHangSecurityGovernor Tier 1 (bounded dispatcher).
             runCatching { InstituteBackgroundSyncWorker.schedulePeriodicEnterpriseSync(appCtx) }
         }
     }

@@ -28,8 +28,16 @@ object RaspAndRootShieldManager : ThreatListener.ThreatDetected {
     @Volatile
     private var talsecInitialized: Boolean = false
 
+    @Volatile
+    private var appContextRef: Context? = null
+
+    @Volatile
+    private var officialCertSha256Hex: String = BuildConfig.EXPECTED_RELEASE_CERT_SHA256
+
     fun initializeShield(context: Context, expectedCertBase64Hash: String) {
         val appContext = context.applicationContext ?: context
+        appContextRef = appContext
+        officialCertSha256Hex = BuildConfig.EXPECTED_RELEASE_CERT_SHA256
 
         runCatching {
             val isRobolectric = android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
@@ -86,7 +94,19 @@ object RaspAndRootShieldManager : ThreatListener.ThreatDetected {
     }
 
     override fun onUntrustedInstallationSourceDetected() {
+        // DIRECT RELEASE APK SIDELOADING ONLY: a sideloaded official-signed Release APK must not
+        // false-positive lock out legitimate students just because installer isn't com.android.vending.
+        // Keep tamper/repackaging/root/hook/debugger detection 100% active. Strict cert match still applies.
+        if (isOfficialDirectApkSigned(appContextRef, officialCertSha256Hex)) return
         _securityViolation.value = "RASP_UNTRUSTED_INSTALLER"
+    }
+
+    fun isOfficialDirectApkSigned(context: Context?, expectedCertSha256: String): Boolean {
+        if (context == null || expectedCertSha256.isBlank()) return false
+        return runCatching {
+            com.waqar.institute.security.SignedDirectApkUpdateVerifier
+                .isInstalledReleaseCertificateSha256Match(context, expectedCertSha256)
+        }.getOrDefault(false)
     }
 
     override fun onHookDetected() {

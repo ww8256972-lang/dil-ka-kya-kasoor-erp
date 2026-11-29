@@ -69,11 +69,33 @@ android {
 
     val expectedCertSha256 = (
       resolveCertSha256FromKeystore()?.takeIf { it.length == 64 }
+        ?: System.getenv("EXPECTED_RELEASE_CERT_SHA256")?.takeIf { it.isNotBlank() }
+        ?: project.findProperty("EXPECTED_RELEASE_CERT_SHA256")?.toString()?.takeIf { it.isNotBlank() }
         ?: System.getenv("EXPECTED_CERT_SHA256")?.takeIf { it.isNotBlank() }
         ?: project.findProperty("EXPECTED_CERT_SHA256")?.toString()?.takeIf { it.isNotBlank() }
         ?: "2a92dc2ca40d67a8edbe6740e3ddcd288a0f7c3e5b7a62e0133a2ce986f111d5"
       ).replace(":", "").trim().lowercase()
     buildConfigField("String", "EXPECTED_RELEASE_CERT_SHA256", "\"$expectedCertSha256\"")
+
+    // DIRECT RELEASE APK SIDELOADING ONLY. This is NOT Google Play distribution; never require
+    // appRecognitionVerdict=PLAY_RECOGNIZED or installer=com.android.vending for trust. Trust is
+    // anchored on packageName + official release certificate SHA-256 + hardware key attestation +
+    // device integrity + clean native C++20 RASP. No private key is stored in source or BuildConfig.
+    val allowDirectApkDistribution = (
+      System.getenv("ALLOW_DIRECT_APK_DISTRIBUTION")?.takeIf { it.isNotBlank() }
+        ?: project.findProperty("ALLOW_DIRECT_APK_DISTRIBUTION")?.toString()?.takeIf { it.isNotBlank() }
+        ?: "true"
+      ).equals("true", ignoreCase = true)
+    buildConfigField("boolean", "ALLOW_DIRECT_APK_DISTRIBUTION", allowDirectApkDistribution.toString())
+
+    // Pinned OFFICIAL Ed25519 PUBLIC key for direct-APK update manifests. Empty -> fail closed.
+    // Private key never ships in app; set at release build time. 32-byte public key as hex (64 chars).
+    val ed25519UpdatePublicKeyHex = (
+      System.getenv("WCI_ED25519_UPDATE_PUBLIC_KEY_HEX")?.takeIf { it.isNotBlank() }
+        ?: project.findProperty("WCI_ED25519_UPDATE_PUBLIC_KEY_HEX")?.toString()?.takeIf { it.isNotBlank() }
+        ?: ""
+      ).replace(":", "").trim().lowercase()
+    buildConfigField("String", "ED25519_UPDATE_PUBLIC_KEY_HEX", "\"$ed25519UpdatePublicKeyHex\"")
 
     val expectedDexCrc32 = (
       System.getenv("EXPECTED_DEX_CRC32")?.takeIf { it.isNotBlank() }
@@ -225,6 +247,7 @@ dependencies {
   implementation(libs.androidx.paging.runtime)
   implementation(libs.androidx.paging.compose)
   implementation(libs.androidx.profileinstaller)
+  implementation("androidx.startup:startup-runtime:1.1.1")
   implementation(libs.androidx.biometric)
   implementation(libs.coil.compose)
   implementation(libs.firebase.appcheck.playintegrity)

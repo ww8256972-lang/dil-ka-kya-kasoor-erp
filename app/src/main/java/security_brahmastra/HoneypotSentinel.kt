@@ -71,10 +71,17 @@ object HoneypotSentinel {
             metadata = metadata.toMap(),
             timestampEpochMs = now
         )
-        appendOnlyHoneypotLogs.add(entry)
+        synchronized(appendOnlyHoneypotLogs) {
+            if (appendOnlyHoneypotLogs.size >= MAX_HONEYPOT_LOGS) {
+                appendOnlyHoneypotLogs.removeAt(0)
+            }
+            appendOnlyHoneypotLogs.add(entry)
+        }
         flushIncidentToFirestoreIfAuthenticated(entry)
         return entry
     }
+
+    private const val MAX_HONEYPOT_LOGS = 200
 
     private fun flushIncidentToFirestoreIfAuthenticated(entry: IntrusionHoneypotLog) {
         val ctx = appContext ?: return

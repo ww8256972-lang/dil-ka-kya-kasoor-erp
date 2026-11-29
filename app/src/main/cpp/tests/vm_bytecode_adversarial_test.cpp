@@ -1,3 +1,4 @@
+#include <array>
 #include <cassert>
 #include <cstdio>
 #include <cstdint>
@@ -113,6 +114,45 @@ int main() {
         }
         printf("  100x adversarial garbage trials: terminated, no crash\n");
         CHECK(true);
+    }
+
+    // 9. executeVerified: external HMAC-SHA256(stateKey_, payload) trust anchor.
+    //    valid MAC -> pass; 1-bit payload flip -> reject; 1-bit MAC flip -> reject; null/short -> reject.
+    {
+        const uint64_t seed = 0xDEADBEEFCAFEBABEULL;
+        std::vector<uint8_t> payload = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08};
+        const uint64_t key64 = splitMix64(seed ^ 0x5743495F564D3236ULL);
+        uint8_t key8[8];
+        for (size_t i = 0; i < 8; ++i) key8[i] = static_cast<uint8_t>((key64 >> (56 - i * 8)) & 0xFF);
+        std::array<uint8_t, 32> mac{};
+        hmacSha256(key8, 8, payload.data(), payload.size(), mac.data());
+
+        CustomStackVm vmOk(seed);
+        CHECK(vmOk.executeVerified(payload.data(), payload.size(), mac.data(), mac.size()) == true);
+
+        std::vector<uint8_t> flippedPayload = payload;
+        flippedPayload[0] ^= 0x01;
+        CustomStackVm vmPayloadFlip(seed);
+        CHECK(vmPayloadFlip.executeVerified(flippedPayload.data(), flippedPayload.size(), mac.data(), mac.size()) == false);
+
+        std::array<uint8_t, 32> flippedMac = mac;
+        flippedMac[0] ^= 0x01;
+        CustomStackVm vmMacFlip(seed);
+        CHECK(vmMacFlip.executeVerified(payload.data(), payload.size(), flippedMac.data(), flippedMac.size()) == false);
+
+        CustomStackVm vmNullMac(seed);
+        CHECK(vmNullMac.executeVerified(payload.data(), payload.size(), nullptr, 32) == false);
+        CustomStackVm vmShortMac(seed);
+        CHECK(vmShortMac.executeVerified(payload.data(), payload.size(), mac.data(), mac.size() - 1) == false);
+        CustomStackVm vmNullPayload(seed);
+        CHECK(vmNullPayload.executeVerified(nullptr, payload.size(), mac.data(), mac.size()) == false);
+    }
+
+    // 10. Backward compatibility: original execute(...) signature unchanged.
+    {
+        std::vector<uint8_t> p = {0xAA, 0xBB, 0xCC};
+        CustomStackVm vm(0x1234ULL);
+        CHECK(vm.execute(p.data(), p.size()) == true);
     }
 
     printf("\n=== RESULTS: PASS=%d FAIL=%d ===\n", gPass, gFail);

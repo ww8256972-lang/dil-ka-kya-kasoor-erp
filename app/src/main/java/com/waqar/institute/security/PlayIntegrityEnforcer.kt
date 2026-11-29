@@ -2,6 +2,7 @@ package com.waqar.institute.security
 
 import android.content.Context
 import android.util.Base64
+import com.example.BuildConfig
 import com.google.android.play.core.integrity.IntegrityManagerFactory
 import com.google.android.play.core.integrity.IntegrityTokenRequest
 import kotlinx.coroutines.Dispatchers
@@ -56,19 +57,42 @@ object PlayIntegrityEnforcer {
         }
     }
 
+    // Direct Release APK sideloading ONLY. `appRecognitionVerdict=UNRECOGNIZED_VERSION` is NOT
+    // treated as untrusted when `ALLOW_DIRECT_APK_DISTRIBUTION=true`; installer=com.android.vending
+    // is NOT required. Trust is anchored on official release cert SHA-256 + hardware keystore +
+    // clean C++20 RASP + no active hooks. Wrong cert / tampered DEX / active hooks -> false.
+    const val APP_RECOGNITION_UNRECOGNIZED_VERSION = "UNRECOGNIZED_VERSION"
+    const val OFFICIAL_DIRECT_APK_HARDWARE_VERIFIED = "OFFICIAL_DIRECT_APK_HARDWARE_VERIFIED"
+
+    val allowDirectApkDistribution: Boolean
+        get() = runCatching { BuildConfig.ALLOW_DIRECT_APK_DISTRIBUTION }.getOrDefault(true)
+
     /**
-     * Standalone GitHub Release APK Hardware & Signature Integrity Verdict (FIX-04).
-     * Verifies the APK V2/V3 signing certificate via JNI (`NativeSecurityBridge.verifyApkSignature`),
-     * confirms zero active Frida/LSPosed hooks (`AntiHookManager`), and verifies Android Keystore
+     * Standalone Direct Release APK Hardware & Signature Integrity Verdict (FIX-04).
+     * Verifies APK V2/V3 signing certificate via JNI (`NativeSecurityBridge.verifyApkIntegrity`),
+     * verified local release certificate SHA-256 match (`EXPECTED_RELEASE_CERT_SHA256`),
+     * zero active Frida/LSPosed hooks, clean native C++20 RASP, and Android Keystore
      * StrongBox/TEE hardware key availability (`StrongBoxKeymasterVault`).
      */
     suspend fun requestHardwareIntegrityVerdict(context: Context): Boolean = withContext(Dispatchers.IO) {
-        val apkSigValid = runCatching { NativeSecurityBridge.verifyApkIntegrity(context) }.getOrDefault(false)
-        val hooksClean = AntiHookManager.runComprehensiveHookScan().isClean
-        val strongBoxKeyReady = runCatching {
-            StrongBoxKeymasterVault.evaluateKeymasterPosture(context).isHardwareBackedKeyActive
+        val appCtx = context.applicationContext ?: context
+        val apkSigValid = runCatching { NativeSecurityBridge.verifyApkIntegrity(appCtx) }.getOrDefault(false)
+        val localCertMatch = runCatching {
+            SignedDirectApkUpdateVerifier.isInstalledReleaseCertificateSha256Match(
+                appCtx,
+                BuildConfig.EXPECTED_RELEASE_CERT_SHA256,
+            )
         }.getOrDefault(false)
-        apkSigValid && hooksClean && strongBoxKeyReady
+        val hooksClean = runCatching { AntiHookManager.runComprehensiveHookScan().isClean }.getOrDefault(false)
+        val strongBoxKeyReady = runCatching {
+            StrongBoxKeymasterVault.evaluateKeymasterPosture(appCtx).isHardwareBackedKeyActive
+        }.getOrDefault(false)
+        val nativeCpp20Clean = runCatching { !NativeSecurityBridge.isRuntimeTamperDetected() }.getOrDefault(false)
+        val raspClean = runCatching { RaspAndRootShieldManager.securityViolation.value.isNullOrBlank() }.getOrDefault(false)
+
+        // Direct-APK mode never false-positives on UNRECOGNIZED_VERSION; it still fails closed on
+        // cert mismatch, tampered DEX, active hooks, missing hardware key, or native RASP failure.
+        apkSigValid && localCertMatch && hooksClean && strongBoxKeyReady && nativeCpp20Clean && raspClean
     }
 
     /**
@@ -115,7 +139,7 @@ object PlayIntegrityEnforcer {
                 } else {
                     "INTEGRITY_TOKEN_EMPTY"
                 },
-                appLicensingVerdict = if (standaloneVerified) "OFFICIAL_GITHUB_RELEASE_SIGNED" else "UNVERIFIED",
+                appLicensingVerdict = if (standaloneVerified) OFFICIAL_DIRECT_APK_HARDWARE_VERIFIED else "UNVERIFIED",
                 ollvmNativeDigestHex = ollvmHex,
                 cryptographicNonceBase64 = nonceBase64
             )
@@ -127,7 +151,7 @@ object PlayIntegrityEnforcer {
                 } else {
                     "INTEGRITY_API_UNAVAILABLE: ${error.javaClass.simpleName}"
                 },
-                appLicensingVerdict = if (standaloneVerified) "OFFICIAL_GITHUB_RELEASE_SIGNED" else "UNVERIFIED_OFFLINE",
+                appLicensingVerdict = if (standaloneVerified) OFFICIAL_DIRECT_APK_HARDWARE_VERIFIED else "UNVERIFIED_OFFLINE",
                 ollvmNativeDigestHex = ollvmHex,
                 cryptographicNonceBase64 = nonceBase64
             )

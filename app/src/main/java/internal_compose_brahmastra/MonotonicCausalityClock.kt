@@ -69,10 +69,11 @@ object MonotonicCausalityClock {
         currentElapsedNs: Long = nowElapsedNanos(),
         maxAllowedDriftMs: Long = 15_000L
     ): CausalityAuditReport {
-        val elapsedDeltaMs = ((currentElapsedNs - anchorElapsedNs) / 1_000_000L).coerceAtLeast(0L)
+        val elapsedRolledBack = currentElapsedNs < anchorElapsedNs
+        val elapsedDeltaMs = if (elapsedRolledBack) 0L else ((currentElapsedNs - anchorElapsedNs) / 1_000_000L)
         val trustedNowMs = anchorWallEpochMs + elapsedDeltaMs
         val driftMs = currentWallEpochMs - trustedNowMs
-        val tampered = abs(driftMs) > maxAllowedDriftMs
+        val tampered = elapsedRolledBack || abs(driftMs) > maxAllowedDriftMs
 
         return CausalityAuditReport(
             wallClockDriftMs = driftMs,

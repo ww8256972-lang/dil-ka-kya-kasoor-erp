@@ -10,6 +10,7 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Looper
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.ln
@@ -91,6 +92,11 @@ object UltrasonicSonarLiveness {
                 hardwareStatus = SonarHardwareStatus.HARDWARE_UNAVAILABLE
             )
         }
+        // Never block the main UI thread with synchronous audio HAL allocation or I/O.
+        // On main looper, immediately DEFER to CameraX + ML Kit liveness; never call AudioRecord.read().
+        if (isMainThread()) {
+            return SonarEchoVerdict(0, 0.0, 0.0, false, SonarHardwareStatus.HARDWARE_UNAVAILABLE)
+        }
 
         val hasPermission = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
@@ -127,13 +133,18 @@ object UltrasonicSonarLiveness {
         var recorder: AudioRecord? = null
         var player: AudioTrack? = null
         return try {
-            recorder = AudioRecord(
-                MediaRecorder.AudioSource.UNPROCESSED,
-                SAMPLE_RATE_HZ,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minRecBuf, sampleCount * 2)
-            )
+            recorder = listOf(MediaRecorder.AudioSource.UNPROCESSED, MediaRecorder.AudioSource.MIC)
+                .firstNotNullOfOrNull { source ->
+                    runCatching {
+                        AudioRecord(
+                            source,
+                            SAMPLE_RATE_HZ,
+                            AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT,
+                            maxOf(minRecBuf, sampleCount * 2)
+                        ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+                    }.getOrNull()
+                }
             player = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -152,7 +163,7 @@ object UltrasonicSonarLiveness {
                 .setTransferMode(AudioTrack.MODE_STATIC)
                 .build()
 
-            if (recorder.state != AudioRecord.STATE_INITIALIZED || player.state != AudioTrack.STATE_INITIALIZED) {
+            if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED || player.state != AudioTrack.STATE_INITIALIZED) {
                 return SonarEchoVerdict(0, 0.0, 0.0, false, SonarHardwareStatus.HARDWARE_UNAVAILABLE)
             }
 
@@ -171,7 +182,14 @@ object UltrasonicSonarLiveness {
                 return SonarEchoVerdict(0, 0.0, 0.0, false, SonarHardwareStatus.HARDWARE_UNAVAILABLE)
             }
             val recordedEcho = DoubleArray(read) { i -> pcmBuffer[i].toDouble() / 32768.0 }
-            analyzeEchoFor3DGeometry(chirp, recordedEcho)
+            val verdict = analyzeEchoFor3DGeometry(chirp, recordedEcho)
+            // On budget phones whose speaker low-pass filters >18 kHz or mic DSP attenuates ultrasound,
+            // defer cleanly to CameraX + ML Kit active blink/head-turn instead of false FLAT_SPOOF lockouts.
+            if (!verdict.isReal3DFaceGeometry && verdict.multiPathDispersionScore == 0.0 && verdict.peakLagSamples == 0) {
+                SonarEchoVerdict(0, 0.0, 0.0, false, SonarHardwareStatus.HARDWARE_UNAVAILABLE)
+            } else {
+                verdict
+            }
         } catch (_: Throwable) {
             SonarEchoVerdict(0, 0.0, 0.0, false, SonarHardwareStatus.HARDWARE_UNAVAILABLE)
         } finally {
@@ -184,8 +202,14 @@ object UltrasonicSonarLiveness {
      * Returns the structured ultrasonic liveness verdict (`VERIFIED_3D`, `DEFERRED_TO_CAMERA_LIVENESS`,
      * or `FLAT_SPOOF`) so callers never silently treat unavailable hardware as verified.
      */
-    fun evaluateHardwareSonarOutcome(context: Context?): StructuredLivenessOutcome =
-        captureAndVerifyHardwareSonar(context).structuredOutcome
+    fun evaluateHardwareSonarOutcome(context: Context?): StructuredLivenessOutcome {
+        // STRICT no-ANR guard: main thread immediately returns DEFERRED_TO_CAMERA_LIVENESS.
+        if (isMainThread()) return StructuredLivenessOutcome.DEFERRED_TO_CAMERA_LIVENESS
+        return captureAndVerifyHardwareSonar(context).structuredOutcome
+    }
+
+    private fun isMainThread(): Boolean =
+        runCatching { Looper.myLooper() == Looper.getMainLooper() }.getOrDefault(false)
 
     /**
      * Explicit verification gate combining ultrasonic sonar with mandatory CameraX + ML Kit
@@ -218,7 +242,11 @@ object UltrasonicSonarLiveness {
         transmittedChirp: DoubleArray,
         recordedEcho: DoubleArray
     ): SonarEchoVerdict {
-        if (transmittedChirp.isEmpty() || recordedEcho.size <= transmittedChirp.size) {
+        if (transmittedChirp.isEmpty() ||
+            recordedEcho.size <= transmittedChirp.size ||
+            transmittedChirp.any { !it.isFinite() } ||
+            recordedEcho.any { !it.isFinite() }
+        ) {
             return SonarEchoVerdict(0, 0.0, 0.0, false, SonarHardwareStatus.FLAT_SPOOF)
         }
 

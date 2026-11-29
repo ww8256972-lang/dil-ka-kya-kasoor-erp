@@ -36,6 +36,10 @@ import kotlin.test.assertTrue
 
 class GatewayPipelineTest {
 
+    private val testPackageName = "com.aistudio.waqarinstitute.wciapp"
+
+    companion object { const val TEST_RELEASE_CERT_SHA256 = "1111111111111111111111111111111111111111111111111111111111111111" }
+
     private fun testDeps(
         enforce: Boolean,
         fgaAllowed: Boolean = true,
@@ -53,7 +57,8 @@ class GatewayPipelineTest {
                     ),
                     appIntegrity = AppIntegrityPayload(
                         appRecognitionVerdict = "PLAY_RECOGNIZED",
-                        packageName = "com.aistudio.waqarinstitute.wciapp",
+                        packageName = testPackageName,
+                        certificateSha256Digest = listOf(TEST_RELEASE_CERT_SHA256),
                     ),
                     deviceIntegrity = DeviceIntegrityPayload(
                         deviceRecognitionVerdict = listOf(integrityTierVerdict),
@@ -70,7 +75,7 @@ class GatewayPipelineTest {
             dpop = DpopVerifier(InMemoryReplayNonceStore()),
             devices = devices,
             challenges = InMemoryChallengeStore(),
-            integrity = IntegrityVerifier(decoder, "com.aistudio.waqarinstitute.wciapp"),
+            integrity = IntegrityVerifier(decoder, testPackageName, expectedReleaseCertSha256 = setOf(TEST_RELEASE_CERT_SHA256)),
             risk = RiskEngine(),
             fga = object : AuthorizationChecker {
                 override suspend fun check(user: String, relation: String, obj: String): Boolean = fgaAllowed
@@ -111,6 +116,59 @@ class GatewayPipelineTest {
     }
 
     @Test
+    fun phase6_directReleaseApk_unrecognizedVersion_validCertAttestation_allowed_wrongCertDenied() = kotlinx.coroutines.runBlocking {
+        val officialCert = TEST_RELEASE_CERT_SHA256
+        val packageName = testPackageName
+        val device = EnrolledDevice(
+            id = UUID.randomUUID().toString(),
+            userId = "rahul",
+            pubkeyJkt = "jkt",
+            pubkeyJwkJson = "{}",
+            attestationLevel = AttestationLevel.TRUSTED_ENVIRONMENT,
+            osPatchLevel = "2026-10-05",
+            enrolledAt = Instant.now(),
+            lastSeen = Instant.now(),
+            revokedAt = null,
+            releaseCertSha256 = officialCert,
+        )
+
+        fun payload(cert: String, pkg: String = packageName): TokenPayloadExternal = TokenPayloadExternal(
+            requestDetails = RequestDetailsPayload(requestHash = "hash", timestampMillis = System.currentTimeMillis().toString()),
+            appIntegrity = AppIntegrityPayload(
+                appRecognitionVerdict = "UNRECOGNIZED_VERSION", // Direct Release APK, NOT Play-recognized
+                packageName = pkg,
+                certificateSha256Digest = listOf(cert),
+            ),
+            deviceIntegrity = DeviceIntegrityPayload(listOf("MEETS_DEVICE_INTEGRITY")),
+        )
+
+        val goodDecoder = object : PlayIntegrityDecoder { override suspend fun decode(t: String) = payload(officialCert) }
+        val verifier = IntegrityVerifier(
+            decoder = goodDecoder,
+            expectedPackageName = packageName,
+            allowDirectApkDistribution = true,
+            expectedReleaseCertSha256 = setOf(officialCert),
+        )
+
+        // (a) Official direct Release APK: UNRECOGNIZED_VERSION + valid Hardware Key Attestation +
+        // matching EXPECTED_RELEASE_CERT_SHA256 -> ALLOWED at DEVICE/STRONG tier.
+        val goodTier = verifier.tierFor(device, "tok", maxIntegrityAgeSec = 300)
+        assertTrue(goodTier == Tier.DEVICE || goodTier == Tier.STRONG, "official direct APK must be allowed, got $goodTier")
+
+        // (b) Repackaged/modded APK: UNRECOGNIZED_VERSION + wrong signing cert -> STRICTLY DENIED.
+        val badCertDecoder = object : PlayIntegrityDecoder { override suspend fun decode(t: String) = payload("2222222222222222222222222222222222222222222222222222222222222222") }
+        val badCertTier = IntegrityVerifier(badCertDecoder, packageName, expectedReleaseCertSha256 = setOf(officialCert), allowDirectApkDistribution = true)
+            .tierFor(device.copy(releaseCertSha256 = officialCert), "tok", maxIntegrityAgeSec = 300)
+        assertEquals(Tier.UNTRUSTED, badCertTier, "wrong-cert repackaged APK must be UNTRUSTED")
+
+        // packageName mismatch -> STRICTLY DENIED
+        val badPkgDecoder = object : PlayIntegrityDecoder { override suspend fun decode(t: String) = payload(officialCert, pkg = "evil.repackaged.app") }
+        val badPkgTier = IntegrityVerifier(badPkgDecoder, packageName, expectedReleaseCertSha256 = setOf(officialCert), allowDirectApkDistribution = true)
+            .tierFor(device, "tok", maxIntegrityAgeSec = 300)
+        assertEquals(Tier.UNTRUSTED, badPkgTier, "packageName mismatch must be UNTRUSTED")
+    }
+
+    @Test
     fun shadowMode_logsWouldDenyWithoutBlockingNonEnforcedRoute() = testApplication {
         val audit = InMemoryAuditLogger()
         val deps = testDeps(enforce = false, audit = audit)
@@ -146,6 +204,7 @@ class GatewayPipelineTest {
                 enrolledAt = Instant.now(),
                 lastSeen = Instant.now(),
                 revokedAt = null,
+                releaseCertSha256 = TEST_RELEASE_CERT_SHA256,
             ),
         )
         val teeKey = ECKeyGenerator(Curve.P_256).generate()
@@ -161,6 +220,7 @@ class GatewayPipelineTest {
                 enrolledAt = Instant.now(),
                 lastSeen = Instant.now(),
                 revokedAt = null,
+                releaseCertSha256 = TEST_RELEASE_CERT_SHA256,
             ),
         )
 
@@ -181,7 +241,7 @@ class GatewayPipelineTest {
             override suspend fun decode(integrityToken: String): TokenPayloadExternal {
                 return TokenPayloadExternal(
                     requestDetails = RequestDetailsPayload("hash", tokenTimestampMs.toString()),
-                    appIntegrity = AppIntegrityPayload("PLAY_RECOGNIZED", "com.aistudio.waqarinstitute.wciapp"),
+                    appIntegrity = AppIntegrityPayload("PLAY_RECOGNIZED", testPackageName, listOf(TEST_RELEASE_CERT_SHA256)),
                     deviceIntegrity = DeviceIntegrityPayload(listOf(activeVerdict)),
                 )
             }
@@ -195,7 +255,7 @@ class GatewayPipelineTest {
             dpop = DpopVerifier(InMemoryReplayNonceStore()),
             devices = devices,
             challenges = InMemoryChallengeStore(),
-            integrity = IntegrityVerifier(decoder, "com.aistudio.waqarinstitute.wciapp"),
+            integrity = IntegrityVerifier(decoder, testPackageName, expectedReleaseCertSha256 = setOf(TEST_RELEASE_CERT_SHA256)),
             risk = RiskEngine(),
             fga = fga,
             enclave = object : EnclaveVerifier {
@@ -279,6 +339,7 @@ class GatewayPipelineTest {
                 enrolledAt = Instant.now(),
                 lastSeen = Instant.now(),
                 revokedAt = null,
+                releaseCertSha256 = TEST_RELEASE_CERT_SHA256,
             ),
         )
         val (accessToken, _) = deps.jwt.issue("rahul", deviceId, jkt)
@@ -362,6 +423,7 @@ class GatewayPipelineTest {
                 enrolledAt = Instant.now(),
                 lastSeen = Instant.now(),
                 revokedAt = null,
+                releaseCertSha256 = TEST_RELEASE_CERT_SHA256,
             ),
         )
 
@@ -369,7 +431,7 @@ class GatewayPipelineTest {
         val decoder = object : PlayIntegrityDecoder {
             override suspend fun decode(integrityToken: String): TokenPayloadExternal = TokenPayloadExternal(
                 requestDetails = RequestDetailsPayload("hash", System.currentTimeMillis().toString()),
-                appIntegrity = AppIntegrityPayload("PLAY_RECOGNIZED", "com.aistudio.waqarinstitute.wciapp"),
+                appIntegrity = AppIntegrityPayload("PLAY_RECOGNIZED", testPackageName, listOf(TEST_RELEASE_CERT_SHA256)),
                 deviceIntegrity = DeviceIntegrityPayload(listOf("MEETS_STRONG_INTEGRITY")),
             )
         }
@@ -382,7 +444,7 @@ class GatewayPipelineTest {
             dpop = DpopVerifier(nonces),
             devices = devices,
             challenges = InMemoryChallengeStore(),
-            integrity = IntegrityVerifier(decoder, "com.aistudio.waqarinstitute.wciapp"),
+            integrity = IntegrityVerifier(decoder, testPackageName, expectedReleaseCertSha256 = setOf(TEST_RELEASE_CERT_SHA256)),
             risk = RiskEngine(),
             fga = object : AuthorizationChecker {
                 override suspend fun check(user: String, relation: String, obj: String): Boolean =

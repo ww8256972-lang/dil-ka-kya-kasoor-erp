@@ -40,6 +40,9 @@ class WaqarUniversalAppBootstrapper : Application() {
         val appCtx = applicationContext ?: this
         runCatching { GlobalExceptionHandler.install() }
         runCatching { ensureFirebaseInitialized(appCtx) }
+        // Tier 0: cold-start safe; no heavy I/O/network. Tier 1 scheduled separately.
+        runCatching { com.waqar.institute.security.ZeroHangSecurityGovernor.initTier0CriticalSync(appCtx, null, "student", true) }
+        runCatching { com.waqar.institute.security.SecurityMaintenanceWorker.schedulePeriodic(appCtx) }
         runCatching {
             com.waqar.institute.security.PlayIntegrityEnforcer.configureCloudProjectNumber(790218222135L)
         }
@@ -59,12 +62,10 @@ class WaqarUniversalAppBootstrapper : Application() {
             }.onFailure { err ->
                 Log.w(TAG, "Anti-memory-dump shield notice: ${err.localizedMessage}")
             }
-            runCatching {
-                com.waqar.institute.security.BrahmastraUnifiedWiringOrchestrator.bootstrapAll26BrahmastraModules(appCtx)
-            }.onFailure { err ->
-                Log.w(TAG, "Brahmastra 26-module bootstrap notice: ${err.localizedMessage}")
-            }
+            // Heavy 26-module arming is routed through ZeroHang bounded dispatcher, not UI.
         }
+        // Tier 1 deferred 2000ms after startup on bounded `limitedParallelism(2)` dispatcher.
+        runCatching { com.waqar.institute.security.ZeroHangSecurityGovernor.armTier1BackgroundAsync(appCtx, bootstrapScope) }
     }
 
     private companion object {
