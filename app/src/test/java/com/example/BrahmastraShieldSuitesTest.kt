@@ -340,27 +340,27 @@ class BrahmastraShieldSuitesTest {
         // FIX-03: Unified 26-Module Brahmastra Orchestrator bootstrap & runtime gates
         val status = com.waqar.institute.security.BrahmastraUnifiedWiringOrchestrator
             .bootstrapAll26BrahmastraModules(context)
-        assertTrue(status.bootstrapped)
-        assertEquals(64, status.siliconPufDigestHex.length)
-        assertEquals(5, status.shamirSharesSealed)
-        assertTrue(status.activeHashChainHeadHex.isNotBlank())
+        assertTrue("bootstrap must complete: $status", status.bootstrapped)
+        assertEquals("siliconPufDigestHex length: ${status.siliconPufDigestHex}", 64, status.siliconPufDigestHex.length)
+        assertEquals("shamirSharesSealed", 5, status.shamirSharesSealed)
+        assertTrue("activeHashChainHeadHex must be non-blank", status.activeHashChainHeadHex.isNotBlank())
 
         val routeOk = com.waqar.institute.security.BrahmastraUnifiedWiringOrchestrator.verifyPortalRouteAndAction(
             userId = "cred_waqar",
             activeRole = "ADMIN",
             routeId = "M01_DASHBOARD"
         )
-        assertTrue(routeOk)
+        assertTrue("ADMIN route M01_DASHBOARD must be allowed", routeOk)
 
         val feeTotal = com.waqar.institute.security.BrahmastraUnifiedWiringOrchestrator.guardFeeLedgerBatch(
             installmentsPaise = longArrayOf(150_000L, 250_000L),
             totalExpectedFeePaise = 500_000L
         )
-        assertEquals(400_000L, feeTotal)
+        assertEquals("feeTotal", 400_000L, feeTotal)
 
         val watermarkedCsv = com.waqar.institute.security.BrahmastraUnifiedWiringOrchestrator
             .embedForensicExportWatermark("RollNo,Name\n101,Student", "admin_waqar")
-        assertTrue(watermarkedCsv.length > "RollNo,Name\n101,Student".length)
+        assertTrue("watermark must enlarge CSV", watermarkedCsv.length > "RollNo,Name\n101,Student".length)
 
         // FIX-06: JavaScript multi-statement for-loop & Python elif/else + zero dummy names
         assertFalse(
@@ -378,9 +378,9 @@ class BrahmastraShieldSuitesTest {
             console.log("Final:", sum);
             """.trimIndent()
         )
-        assertTrue(jsOut.contains("Step: 0 80"))
-        assertTrue(jsOut.contains("Step: 2 270"))
-        assertTrue(jsOut.contains("Final: 270"))
+        assertTrue("JS step0 missing: $jsOut", jsOut.contains("Step: 0 80"))
+        assertTrue("JS step2 missing: $jsOut", jsOut.contains("Step: 2 270"))
+        assertTrue("JS final missing: $jsOut", jsOut.contains("Final: 270"))
 
         val pyOut = com.waqar.institute.terminal.CodingSandboxViewModel.evaluatePythonOfflineSandboxed(
             """
@@ -393,18 +393,18 @@ class BrahmastraShieldSuitesTest {
                 print("Grade B")
             """.trimIndent()
         )
-        assertEquals("Grade A", pyOut.trim())
+        assertEquals("Python elif branch: $pyOut", "Grade A", pyOut.trim())
 
         // FIX-07: Real ISO/IEC 18004 ZXing QR bitmap generation used by AcademicProSuiteEngine
         val qrBmp = com.waqar.institute.certificate.CertificateQrGenerator.generateScannableQrBitmap(
             content = "WCI_PRO_QR_V1|STU-101|BATCH-A|HMAC",
             sizePx = 180
         )
-        assertEquals(180, qrBmp.width)
-        assertEquals(180, qrBmp.height)
+        assertEquals("QR width", 180, qrBmp.width)
+        assertEquals("QR height", 180, qrBmp.height)
 
         // FIX-08: EnterpriseRateLimiter raised to 35 requests per 60s window for normal ERP operations
-        assertEquals(35, com.example.security.EnterpriseRateLimiter.MAX_REQUESTS_PER_WINDOW)
+        assertEquals("RateLimiter MAX_REQUESTS_PER_WINDOW", 35, com.example.security.EnterpriseRateLimiter.MAX_REQUESTS_PER_WINDOW)
         com.example.security.EnterpriseRateLimiter.resetAllForTests(context)
         for (reqIdx in 1..20) {
             val dec = com.example.security.EnterpriseRateLimiter.checkAndConsume(
