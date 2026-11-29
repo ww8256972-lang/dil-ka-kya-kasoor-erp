@@ -427,15 +427,38 @@ class BrahmastraShieldSuitesTest {
     @Test
     fun masterRemediation_rateLimiter35PerWindow() {
         assertEquals("RateLimiter MAX_REQUESTS_PER_WINDOW", 35, com.example.security.EnterpriseRateLimiter.MAX_REQUESTS_PER_WINDOW)
+        assertEquals("RateLimiter STRICT_BRUTE_FORCE_LIMIT", 5, com.example.security.EnterpriseRateLimiter.STRICT_BRUTE_FORCE_LIMIT)
+
+        // Authentication scopes are deliberately strict: 5 attempts then HTTP 429 lockout.
+        com.example.security.EnterpriseRateLimiter.resetAllForTests(context)
+        for (reqIdx in 1..5) {
+            val dec = com.example.security.EnterpriseRateLimiter.checkAndConsume(
+                context = context,
+                scope = com.example.security.EnterpriseRateLimiter.RateLimitScope.LOGIN,
+                identityKey = "strict_login_actor",
+                nowEpochMs = 1_800_000_000_000L + reqIdx * 100L
+            )
+            assertTrue("LOGIN request #$reqIdx (<=5) must be allowed", dec.allowed)
+        }
+        val sixthLogin = com.example.security.EnterpriseRateLimiter.checkAndConsume(
+            context = context,
+            scope = com.example.security.EnterpriseRateLimiter.RateLimitScope.LOGIN,
+            identityKey = "strict_login_actor",
+            nowEpochMs = 1_800_000_000_600L
+        )
+        assertFalse("LOGIN request #6 must be blocked (brute-force guard)", sixthLogin.allowed)
+        assertEquals("LOGIN request #6 HTTP status", 429, sixthLogin.httpStatus)
+
+        // Normal non-auth ERP traffic uses the 35-request window and must not be throttled at 20.
         com.example.security.EnterpriseRateLimiter.resetAllForTests(context)
         for (reqIdx in 1..20) {
             val dec = com.example.security.EnterpriseRateLimiter.checkAndConsume(
                 context = context,
-                scope = com.example.security.EnterpriseRateLimiter.RateLimitScope.LOGIN,
+                scope = com.example.security.EnterpriseRateLimiter.RateLimitScope.AI_PROXY,
                 identityKey = "normal_erp_student_sync",
                 nowEpochMs = 1_800_000_000_000L + reqIdx * 100L
             )
-            assertTrue("Expected request #$reqIdx (<=35) to be allowed", dec.allowed)
+            assertTrue("AI_PROXY request #$reqIdx (<=35) must be allowed", dec.allowed)
         }
     }
 
