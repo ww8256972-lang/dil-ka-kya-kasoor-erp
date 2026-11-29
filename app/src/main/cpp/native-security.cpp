@@ -39,11 +39,12 @@
 #define WCI_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, WCI_LOG_TAG, __VA_ARGS__)
 #define WCI_LOGI(...) __android_log_print(ANDROID_LOG_INFO, WCI_LOG_TAG, __VA_ARGS__)
 
+// Shared UI-frame-busy signal used by native scanning pace across translation units.
+std::atomic<bool> g_uiFrameBusy{false};
+
 namespace {
 
 static std::atomic<bool> g_tamperDetected{false};
-// Exported via JNI `nativeSetUiFrameBusy`: native security scans yield while UI frames are busy.
-std::atomic<bool> g_uiFrameBusy{false};
 static std::atomic<bool> gHighSecurityExamMode{false};
 static std::atomic<uint64_t> gBaselineTextSegmentChecksum{0ULL};
 static std::atomic<uint32_t> gBaselineDexCrc32{0U};
