@@ -13,6 +13,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadowOf
+import org.robolectric.shadows.ShadowLocation
 import org.robolectric.annotation.Config
 import java.io.File
 
@@ -64,8 +66,7 @@ class Phase4SecurityAdversarialTest {
             longitude = TeacherGpsGeofenceVerifier.INSTITUTE_LONGITUDE
             accuracy = 5.0f
             elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
-            @Suppress("DEPRECATION")
-            setIsFromMockProvider(true)
+            shadowOf(this).setIsFromMockProvider(true)
         }
 
         val result = TeacherGpsGeofenceVerifier.evaluateLocation(mockLoc)
