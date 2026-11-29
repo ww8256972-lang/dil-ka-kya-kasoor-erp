@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://android-pt.local/schemas/finding.schema.json",
+  "title": "Android PT normalized findings",
+  "type": "object",
+  "required": ["schema_version", "counts", "findings"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "counts": {
+      "type": "object",
+      "required": ["candidate", "informational", "needs_dynamic", "rejected", "total", "validated"],
+      "additionalProperties": false,
+      "properties": {
+        "candidate": {"type": "integer", "minimum": 0},
+        "informational": {"type": "integer", "minimum": 0},
+        "needs_dynamic": {"type": "integer", "minimum": 0},
+        "rejected": {"type": "integer", "minimum": 0},
+        "total": {"type": "integer", "minimum": 0},
+        "validated": {"type": "integer", "minimum": 0}
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["schema_version", "id", "fingerprint", "title", "type", "severity", "confidence", "validation_status", "legacy_confidence", "status_text", "exploitability", "risk_score", "masvs_controls", "evidence", "source_markdown", "scanner", "duplicate_sources", "validation_rationale"],
+        "additionalProperties": false,
+        "properties": {
+          "schema_version": {"const": "1.0"},
+          "id": {"type": "string", "pattern": "^APT-[A-F0-9]{12}$"},
+          "fingerprint": {"type": "string", "pattern": "^[a-f0-9]{20}$"},
+          "title": {"type": "string", "minLength": 1},
+          "type": {"type": "string", "minLength": 1},
+          "severity": {"enum": ["Critical", "High", "Medium", "Low", "Info"]},
+          "confidence": {"enum": ["CONFIRMED", "LIKELY", "NEEDS_DYNAMIC_CONFIRMATION", "INFORMATIONAL"]},
+          "validation_status": {"enum": ["validated", "candidate", "needs_dynamic", "informational", "rejected"]},
+          "legacy_confidence": {"type": "string"},
+          "status_text": {"type": "string"},
+          "exploitability": {"type": "string"},
+          "risk_score": {"type": "string"},
+          "masvs_controls": {"type": "array", "items": {"type": "string", "pattern": "^MASVS-[A-Z]+-[0-9]+$"}, "uniqueItems": true},
+          "maswe_weaknesses": {"type": "array", "items": {"type": "string", "pattern": "^MASWE-[0-9]{4}$"}, "uniqueItems": true},
+          "mastg_tests": {"type": "array", "items": {"type": "string", "pattern": "^MASTG-TEST-[0-9]{4}$"}, "uniqueItems": true},
+          "evidence": {"type": "string"},
+          "source_markdown": {"type": "string", "minLength": 1},
+          "scanner": {"type": "string", "minLength": 1},
+          "duplicate_sources": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+          "validation_rationale": {"type": "string"},
+          "validation_evidence": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}
