@@ -17,6 +17,8 @@
 
 #define KERNEL_SHIELD_TAG "WciKernelIntegrity"
 
+extern std::atomic<bool> g_uiFrameBusy;
+
 namespace {
 
 std::atomic<bool> gIntegrityDaemonActive{false};
@@ -129,10 +131,9 @@ bool detectRawSyscallTracerPid() noexcept {
 }
 
 constexpr size_t WCI_SCAN_CHUNK_BYTES = 65536;
-extern std::atomic<bool> g_uiFrameBusy;
 
 void wciKernelMicroChunkPace() noexcept {
-    const int ms = g_uiFrameBusy.load(std::memory_order_relaxed) ? 8 : 5;
+    const int ms = ::g_uiFrameBusy.load(std::memory_order_relaxed) ? 8 : 5;
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }
 
