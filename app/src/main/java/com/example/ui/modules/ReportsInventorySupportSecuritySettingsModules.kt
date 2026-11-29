@@ -381,6 +381,7 @@ fun SecurityBackupSettingsModuleScreen(
                 ?: AdminEncryptedCredentialStore.getActiveAdminUsername(context)
         )
     }
+    var adminCurrentPassword by remember { mutableStateOf("") }
     var adminNewPassword by remember { mutableStateOf("") }
     var adminConfirmPassword by remember { mutableStateOf("") }
 
@@ -423,11 +424,11 @@ fun SecurityBackupSettingsModuleScreen(
                             glowColor = palette.glow
                         ) {
                             Text(
-                                text = "Admin Portal Username & Password (Encrypted SHA-256)",
+                                text = "Change Admin Username & Password",
                                 style = MaterialTheme.typography.titleMedium.copy(color = WciColors.textPrimary)
                             )
                             Text(
-                                text = "Saves SHA-256 digest immediately into EncryptedSharedPreferences / Keystore (works offline & online in <0.1s) and syncs to Cloud Firestore.",
+                                text = "Server-authoritative rotation: Cloud Function verifies current password, invalidates the old username/password everywhere, then the local Keystore vault is synced. Min 8 characters.",
                                 style = MaterialTheme.typography.bodySmall.copy(color = WciColors.textMuted)
                             )
                             Spacer(modifier = Modifier.height(10.dp))
@@ -435,42 +436,75 @@ fun SecurityBackupSettingsModuleScreen(
                                 OutlinedTextField(
                                     value = adminUsername,
                                     onValueChange = { adminUsername = it },
-                                    label = { Text("Admin Username") },
+                                    label = { Text("New Admin Username") },
                                     singleLine = true,
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("admin_username_update_input")
                                 )
                                 OutlinedTextField(
+                                    value = adminCurrentPassword,
+                                    onValueChange = { adminCurrentPassword = it },
+                                    label = { Text("Current Password") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("admin_current_password_input")
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
                                     value = adminNewPassword,
                                     onValueChange = { adminNewPassword = it },
-                                    label = { Text("New Admin Password") },
+                                    label = { Text("New Password (min 8)") },
                                     visualTransformation = PasswordVisualTransformation(),
                                     singleLine = true,
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("admin_password_update_input")
                                 )
+                                OutlinedTextField(
+                                    value = adminConfirmPassword,
+                                    onValueChange = { adminConfirmPassword = it },
+                                    label = { Text("Confirm New Password") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("admin_confirm_password_input")
+                                )
+                            }
+                            if (adminConfirmPassword.isNotEmpty() && adminConfirmPassword != adminNewPassword) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text("Passwords do not match.", style = MaterialTheme.typography.bodySmall.copy(color = WciColors.Danger))
                             }
                             Spacer(modifier = Modifier.height(10.dp))
                             ShimmerButton(
-                                text = "Update Admin Credentials (Keystore + Cloud)",
+                                text = "Rotate Admin Credentials (Server + Keystore)",
                                 icon = Icons.Default.SyncLock,
-                                enabled = adminUsername.trim().length >= 3 && adminNewPassword.trim().length >= 4,
+                                enabled = adminUsername.trim().length >= 3 &&
+                                    adminCurrentPassword.isNotBlank() &&
+                                    adminNewPassword.length >= 8 &&
+                                    adminConfirmPassword == adminNewPassword,
                                 onClick = {
+                                    val currentP = adminCurrentPassword
                                     val u = adminUsername
                                     val p = adminNewPassword
+                                    val confirm = adminConfirmPassword
                                     com.waqar.institute.biometric.HardwareBiometricAttestor.signCriticalAdminActionWithCryptoObject(
                                         activity = context as? Activity,
                                         actionType = "ADMIN_CREDENTIALS_ROTATED",
                                         canonicalPayload = "admin_cred_rotation|${u.trim().lowercase()}",
                                         onSigned = { sig ->
-                                            viewModel.updateAdminCredentials(u, p, biometricActionSignatureHex = sig.signatureHex)
+                                            viewModel.rotateAdminPortalCredentials(currentP, u, p, confirm, sig.signatureHex)
                                         },
                                         onFallback = { sig ->
-                                            viewModel.updateAdminCredentials(u, p, biometricActionSignatureHex = sig.signatureHex)
+                                            viewModel.rotateAdminPortalCredentials(currentP, u, p, confirm, sig.signatureHex)
                                         }
                                     )
+                                    adminCurrentPassword = ""
                                     adminNewPassword = ""
                                     adminConfirmPassword = ""
                                 },
@@ -1176,25 +1210,36 @@ fun SecurityBackupSettingsModuleScreen(
                                 )
                             )
                             Text(
-                                text = "New password SHA-256 hash is written immediately to EncryptedSharedPreferences / Android Keystore for offline & online instant login.",
+                                text = "Server-authoritative rotation invalidates old credentials immediately, then syncs the local Keystore vault. Min 8 characters.",
                                 style = MaterialTheme.typography.bodySmall.copy(color = WciColors.textMuted)
                             )
                             Spacer(modifier = Modifier.height(10.dp))
                             OutlinedTextField(
                                 value = adminUsername,
                                 onValueChange = { adminUsername = it },
-                                label = { Text("Admin Username") },
+                                label = { Text("New Admin Username") },
                                 singleLine = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("settings_admin_username_input")
                             )
                             Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = adminCurrentPassword,
+                                onValueChange = { adminCurrentPassword = it },
+                                label = { Text("Current Password") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_admin_current_password_input")
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(
                                     value = adminNewPassword,
                                     onValueChange = { adminNewPassword = it },
-                                    label = { Text("New Password (min 4 chars)") },
+                                    label = { Text("New Password (min 8 chars)") },
                                     visualTransformation = PasswordVisualTransformation(),
                                     singleLine = true,
                                     modifier = Modifier
@@ -1221,26 +1266,30 @@ fun SecurityBackupSettingsModuleScreen(
                             }
                             Spacer(modifier = Modifier.height(10.dp))
                             val canSaveCreds = adminUsername.trim().length >= 3 &&
-                                adminNewPassword.trim().length >= 4 &&
-                                (adminConfirmPassword.isEmpty() || adminConfirmPassword == adminNewPassword)
+                                adminCurrentPassword.isNotBlank() &&
+                                adminNewPassword.length >= 8 &&
+                                adminConfirmPassword == adminNewPassword
                             ShimmerButton(
                                 text = "Save New Username & Password",
                                 icon = Icons.Default.SyncLock,
                                 enabled = canSaveCreds,
                                 onClick = {
+                                    val currentP = adminCurrentPassword
                                     val u = adminUsername
                                     val p = adminNewPassword
+                                    val confirm = adminConfirmPassword
                                     com.waqar.institute.biometric.HardwareBiometricAttestor.signCriticalAdminActionWithCryptoObject(
                                         activity = context as? Activity,
                                         actionType = "ADMIN_CREDENTIALS_ROTATED",
                                         canonicalPayload = "admin_cred_rotation|${u.trim().lowercase()}",
                                         onSigned = { sig ->
-                                            viewModel.updateAdminCredentials(u, p, biometricActionSignatureHex = sig.signatureHex)
+                                            viewModel.rotateAdminPortalCredentials(currentP, u, p, confirm, sig.signatureHex)
                                         },
                                         onFallback = { sig ->
-                                            viewModel.updateAdminCredentials(u, p, biometricActionSignatureHex = sig.signatureHex)
+                                            viewModel.rotateAdminPortalCredentials(currentP, u, p, confirm, sig.signatureHex)
                                         }
                                     )
+                                    adminCurrentPassword = ""
                                     adminNewPassword = ""
                                     adminConfirmPassword = ""
                                 },

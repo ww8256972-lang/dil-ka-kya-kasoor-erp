@@ -2,6 +2,7 @@ package com.waqar.institute.security
 
 import android.content.Context
 import android.util.Base64
+import com.example.security.RaspAndRootShieldManager
 import com.example.BuildConfig
 import com.google.android.play.core.integrity.IntegrityManagerFactory
 import com.google.android.play.core.integrity.IntegrityTokenRequest

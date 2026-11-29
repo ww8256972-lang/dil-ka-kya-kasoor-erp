@@ -103,7 +103,6 @@ object InstituteEncryptedBackupManager {
         val chars = passphrase.toCharArray()
         return decryptFullBackupPayload(encryptedBytes, chars)
     }
-    }
 
     fun exportEncryptedBackupFile(
         context: Context,

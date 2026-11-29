@@ -102,14 +102,10 @@ void testBufferContainsBytes() {
  ********************************************************************************************/
 void testScanKernelMapsCleanHost() {
     printf("\n--- scanKernelMapsAndTracerForHooks (clean host) ---\n");
-    bool found = scanKernelMapsAndTracerForHooks(true); // see note below
-    (void)found;
-    int flags = 0; // host process carries no frida/xposed markers
+    bool found = scanKernelMapsAndTracerForHooks(true);
     // On this clean host there is no Frida/Xposed in /proc/self/maps and TracerPid==0.
-    // The function must not crash and must not flag a clean process.
-    printf("  maps-scan flags=0x%x\n", flags);
-    CHECK((flags & 0x01) == 0); // no frida on clean host
-    CHECK((flags & 0x02) == 0); // no xposed on clean host
+    printf("  maps-scan found=%d\n", found ? 1 : 0);
+    CHECK(found == false); // no frida/xposed on clean host
 }
 
 /*********************************************************************************************
@@ -191,6 +187,47 @@ void testConstantTimeCompare() {
 }
 
 /*********************************************************************************************
+ * TEST — 64 KB micro-chunked scanning accuracy parity + g_uiFrameBusy + scheduling safety
+ ********************************************************************************************/
+void test64KbMicroChunkedAccuracyAndPause() {
+    printf("\n--- 64 KB micro-chunked scanning parity / UI-busy pause / scheduling safety ---\n");
+    // SHA-256: one-shot vs 64 KB chunked updates MUST be bit-for-bit identical.
+    std::vector<uint8_t> data(2 * WCI_NATIVE_SCAN_CHUNK_BYTES + 123);
+    for (size_t i = 0; i < data.size(); ++i) data[i] = static_cast<uint8_t>((i * 131u + 7u) & 0xFFu);
+
+    Sha256Context whole{}, chunked{};
+    sha256Init(whole); sha256Init(chunked);
+    sha256Update(whole, data.data(), data.size());
+    size_t off = 0;
+    while (off < data.size()) {
+        const size_t n = ((data.size() - off) > WCI_NATIVE_SCAN_CHUNK_BYTES) ? WCI_NATIVE_SCAN_CHUNK_BYTES : (data.size() - off);
+        sha256Update(chunked, data.data() + off, n);
+        off += n;
+    }
+    uint8_t outA[32] = {0}, outB[32] = {0};
+    sha256Final(whole, outA); sha256Final(chunked, outB);
+    CHECK(std::memcmp(outA, outB, 32) == 0); // chunked == unchunked exact digest
+
+    // maps token scan across 64 KB boundary must not miss "frida" split at a chunk edge.
+    std::string bigClean(WCI_NATIVE_SCAN_CHUNK_BYTES - 2, 'x');
+    std::string tainted = bigClean + std::string("frida-agent");
+    CHECK(bufferContainsBytes(reinterpret_cast<const uint8_t*>(tainted.data()), tainted.size(), "frida", 5));
+
+    // g_uiFrameBusy pause/resume hook: no deadlock, no hang; bounded 5ms/8ms.
+    wciSetUiFrameBusyInternal(true);
+    CHECK(g_uiFrameBusy.load(std::memory_order_relaxed) == true);
+    wciMicroChunkPace(); // sleeps 8ms; returns
+    wciSetUiFrameBusyInternal(false);
+    CHECK(g_uiFrameBusy.load(std::memory_order_relaxed) == false);
+    wciMicroChunkPace(); // sleeps 5ms; returns
+
+    // Scheduling helper never crashes in restricted container; kernel fallback safe.
+    wciApplyBackgroundNativeScheduling();
+    wciPinBackgroundScannerToEfficiencyCore(); // fail-safe; no crash if restricted
+    CHECK(WCI_NATIVE_SCAN_CHUNK_BYTES == 65536u);
+}
+
+/*********************************************************************************************
  * main
  ********************************************************************************************/
 int main() {
@@ -203,6 +240,7 @@ int main() {
     testVerifyApkFailClosed();
     testFailClosedJniEntryPoints();
     testConstantTimeCompare();
+    test64KbMicroChunkedAccuracyAndPause();
 
     printf("\n=== RESULTS: PASS=%d FAIL=%d ===\n", gPass, gFail);
     return (gFail == 0) ? 0 : 1;

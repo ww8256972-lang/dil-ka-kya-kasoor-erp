@@ -9,7 +9,6 @@ import android.view.Choreographer
 import android.view.View
 import android.view.WindowManager
 import com.example.BuildConfig
-import com.example.security.EnterpriseRaspShield
 import com.example.security.HardwareKeystoreVault
 import com.example.security.PreExamSecurityGate
 import com.waqar.institute.biometric.FaceLivenessManager
@@ -133,7 +132,13 @@ object ZeroHangSecurityGovernor {
     suspend fun runTier1BackgroundAsync(context: Context): Tier1Report = withContext(securityDispatcher) {
         val appCtx = context.applicationContext ?: context
 
-        val nativeCpp20Armed = runBoundedSecurityCheck { NativeSecurityBridge.initializeDefenseGradeSecurity(appCtx, !BuildConfig.DEBUG) } == true
+        val defenseStatus = runBoundedSecurityCheck { NativeSecurityBridge.initializeDefenseGradeSecurity(appCtx, !BuildConfig.DEBUG) }
+        val nativeCpp20Armed = defenseStatus?.let {
+            it.apkSignatureIntact &&
+                !it.inlineHooksDetected &&
+                it.polymorphicCodeIntact &&
+                it.debuggerWatchdogActive
+        } == true
         val raspTamperClean = runBoundedSecurityCheck {
             val v = EnterpriseRaspShield.evaluateAndEnforceTamperTrap(appCtx)
             v.isMemoryClean && !v.tamperTrapTriggered

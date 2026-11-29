@@ -22,7 +22,7 @@ import java.util.Arrays
 @Obfuscate
 object AdminEncryptedCredentialStore {
 
-    private const val PLACEHOLDER_ADMIN_USERNAME = "waqar"
+    private const val PLACEHOLDER_ADMIN_USERNAME = ""
     private const val KEY_ADMIN_USERNAME = "wci_sec_admin_username_v3"
     private const val KEY_ADMIN_PASSWORD_ARGON2 = "wci_sec_admin_pwd_argon2_v3"
     private const val KEY_ADMIN_PREVIOUS_USERNAME = "wci_sec_admin_prev_username_v3"
@@ -191,7 +191,7 @@ object AdminEncryptedCredentialStore {
             ?: previousUsernameHint?.let(::normalizeAdminUsername)?.takeIf { it.isNotBlank() }
         val cleanNewUser = normalizeAdminUsername(newUsername)
         require(cleanNewUser.length >= 3) { "Admin username must be at least 3 characters." }
-        require(newPasswordChars.size >= 4) { "Admin password must be at least 4 characters." }
+        require(newPasswordChars.size >= 8) { "Admin password must be at least 8 characters." }
 
         val argonDigest = Argon2CredentialHasher.hashPasswordArgon2id(newPasswordChars)
         val editor = prefs.edit()

@@ -299,7 +299,8 @@ class EnterpriseAuditRemediationTest {
         val repo = InstituteRepository.create(context)
         val provider = FirebaseAuthServiceProvider(repo, context = context)
 
-        val digest = com.example.auth.Argon2CredentialHasher.hashPasswordPbkdf2WebParity("waqar".toCharArray())
+        val testPassword = "LocalTestPass_${System.nanoTime()}".toCharArray()
+        val digest = com.example.auth.Argon2CredentialHasher.hashPasswordPbkdf2WebParity(testPassword.copyOf())
         val adminCred = com.example.data.model.PortalCredential(
             username = "waqar",
             passwordHash = digest.hashHex,
@@ -319,7 +320,7 @@ class EnterpriseAuditRemediationTest {
             activityContext = context,
             role = PortalRole.ADMIN,
             username = "Waqar",
-            passwordChars = "waqar".toCharArray()
+            passwordChars = testPassword.copyOf()
         )
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
 

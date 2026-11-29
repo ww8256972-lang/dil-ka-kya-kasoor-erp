@@ -31,11 +31,11 @@ namespace {
         if (fd < 0) {
             return false;
         }
-        char buf[4096];
+        char buf[65536]; // 64 KB micro-chunks
         std::string currentLine;
         currentLine.reserve(512);
         ssize_t n;
-        while ((n = raw_sys_read(fd, buf, sizeof(buf))) > 0) {
+        while ((n = raw_sys_read(fd, buf, sizeof(buf))) > 0) { // 64 KB micro-chunks
             for (ssize_t i = 0; i < n; ++i) {
                 char c = buf[i];
                 if (c == '\n') {

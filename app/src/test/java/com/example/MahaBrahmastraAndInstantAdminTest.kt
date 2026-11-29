@@ -56,7 +56,7 @@ class MahaBrahmastraAndInstantAdminTest {
     @Test
     fun adminEncryptedStore_requiresFirstRunArgon2SetupAndLogsInOfflineUnder500ms() = runBlocking {
         val sampleUser = "waqar"
-        val strongFirstRunPass = "Waqar@2026#Admin"
+        val strongFirstRunPass = "StrongFirstRun_${System.nanoTime()}"
 
         // Fresh unconfigured store must NEVER accept any hardcoded default password
         assertFalse(
@@ -116,7 +116,7 @@ class MahaBrahmastraAndInstantAdminTest {
         val repo = InstituteRepository.create(context)
         val authProvider = FirebaseAuthServiceProvider(repo, context)
         val oldUser = charArrayOf('w', 'a', 'q', 'a', 'r').concatToString()
-        val oldSecret = "OldWaqar@2026#".toCharArray()
+        val oldSecret = "OldRotationPass_${System.nanoTime()}".toCharArray()
         AdminEncryptedCredentialStore.completeFirstRunAdminSetup(
             context = context,
             adminUsername = oldUser,

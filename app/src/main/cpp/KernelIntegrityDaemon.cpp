@@ -9,6 +9,9 @@
 #include <array>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sched.h>
+#include <sys/resource.h>
+#include <cerrno>
 #include <sys/syscall.h>
 #include <android/log.h>
 
@@ -125,29 +128,62 @@ bool detectRawSyscallTracerPid() noexcept {
 #endif
 }
 
+constexpr size_t WCI_SCAN_CHUNK_BYTES = 65536;
+extern std::atomic<bool> g_uiFrameBusy;
+
+void wciKernelMicroChunkPace() noexcept {
+    const int ms = g_uiFrameBusy.load(std::memory_order_relaxed) ? 8 : 5;
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+
+void wciKernelBackgroundScheduling() noexcept {
+#if defined(__linux__) || defined(__ANDROID__)
+    setpriority(PRIO_PROCESS, 0, 19);
+    sched_param param{};
+    param.sched_priority = 0;
+    if (sched_setscheduler(0, SCHED_IDLE, &param) != 0) {
+        if (sched_setscheduler(0, SCHED_BATCH, &param) != 0) setpriority(PRIO_PROCESS, 0, 19);
+    }
+    const long online = sysconf(_SC_NPROCESSORS_ONLN);
+    if (online >= 2) {
+        cpu_set_t set{};
+        CPU_ZERO(&set);
+        if (sched_getaffinity(0, sizeof(set), &set) == 0) {
+            CPU_ZERO(&set);
+            CPU_SET(0, &set);
+            (void)sched_setaffinity(0, sizeof(set), &set);
+        }
+    }
+#endif
+}
+
 bool detectRawSyscallInjectedMaps() noexcept {
 #if defined(__NR_openat) && defined(__NR_read) && defined(__NR_close)
     const long fd = syscall(__NR_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
     if (fd < 0) {
         return false;
     }
-    char chunk[4096];
+    char chunk[WCI_SCAN_CHUNK_BYTES];
     bool detected = false;
     size_t totalRead = 0;
+    std::string window;
+    window.reserve(WCI_SCAN_CHUNK_BYTES + 128);
     while (totalRead < 512 * 1024) {
-        const long n = syscall(__NR_read, fd, chunk, sizeof(chunk) - 1);
+        const long n = syscall(__NR_read, fd, chunk, sizeof(chunk)); // 64 KB micro-chunks
         if (n <= 0) break;
-        chunk[n] = '\0';
         totalRead += static_cast<size_t>(n);
-        if (containsCaseInsensitive(chunk, static_cast<size_t>(n), "frida") ||
-            containsCaseInsensitive(chunk, static_cast<size_t>(n), "lsposed") ||
-            containsCaseInsensitive(chunk, static_cast<size_t>(n), "zygisk") ||
-            containsCaseInsensitive(chunk, static_cast<size_t>(n), "xposed") ||
-            (containsCaseInsensitive(chunk, static_cast<size_t>(n), "rwxp") &&
-             containsCaseInsensitive(chunk, static_cast<size_t>(n), "/memfd:"))) {
+        window.append(chunk, static_cast<size_t>(n));
+        if (containsCaseInsensitive(window.data(), window.size(), "frida") ||
+            containsCaseInsensitive(window.data(), window.size(), "lsposed") ||
+            containsCaseInsensitive(window.data(), window.size(), "zygisk") ||
+            containsCaseInsensitive(window.data(), window.size(), "xposed") ||
+            (containsCaseInsensitive(window.data(), window.size(), "rwxp") &&
+             containsCaseInsensitive(window.data(), window.size(), "/memfd:"))) {
             detected = true;
             break;
         }
+        if (window.size() > 128) window.erase(0, window.size() - 128);
+        wciKernelMicroChunkPace();
     }
     syscall(__NR_close, fd);
     return detected;
@@ -191,6 +227,7 @@ void startBackgroundIntegrityDaemon() noexcept {
     gBaselineCrc32.store(initialCrc, std::memory_order_release);
 
     std::thread([]() noexcept {
+        wciKernelBackgroundScheduling(); // SCHED_IDLE/nice19/CPU0 efficiency core, never crash
         while (gIntegrityDaemonActive.load(std::memory_order_relaxed)) {
             const uint32_t current = measureCurrentCodeSegmentCrc32();
             const uint32_t baseline = gBaselineCrc32.load(std::memory_order_acquire);

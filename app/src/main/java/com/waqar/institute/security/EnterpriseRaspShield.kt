@@ -63,7 +63,7 @@ object EnterpriseRaspShield {
             isCloned
         )
         val highConfidenceCompromised = signals.count { it } >= 2
-        val nativeUnavailable = !isNativeLibraryLoaded
+        val nativeUnavailable = !nativeLoaded
 
         // Never execute the self-destruct key wipe on a single-signal false positive, and never
         // wipe when the native library simply failed to load on a legitimate device.

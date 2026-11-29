@@ -1383,6 +1383,131 @@ class FirebaseAuthServiceProvider(
         throw SecurityException(rejectionMessage)
     }
 
+    /** Derives the HTTPS endpoint for the server-authoritative admin rotation function. */
+    private fun adminRotationEndpoint(): String {
+        val base = BuildConfig.PORTAL_AUTH_TOKEN_ENDPOINT_URL.trim()
+        if (!base.startsWith("https://", ignoreCase = true)) return ""
+        return if (base.contains("issuePortalCustomToken", ignoreCase = true)) {
+            base.replace("issuePortalCustomToken", "rotateAdminPortalCredentials", ignoreCase = true)
+        } else {
+            base.trimEnd('/') + "/rotateAdminPortalCredentials"
+        }
+    }
+
+    /**
+     * Server-authoritative immediate Admin username/password rotation.
+     * 1. Calls `rotateAdminPortalCredentials` with a Firebase Admin ID token + App Check + DPoP.
+     * 2. Only on server success, updates the local Keystore vault, signs in with the fresh custom
+     *    token, purges stale cached credentials, and returns the new PortalCredential.
+     * Password CharArrays are scrubbed in `finally`.
+     */
+    suspend fun rotateAdminPortalCredentialsServer(
+        currentPasswordChars: CharArray,
+        newUsername: String,
+        newPasswordChars: CharArray,
+        biometricActionSignatureHex: String = ""
+    ): Result<PortalCredential> = withContext(Dispatchers.IO) {
+        val currentCopy = currentPasswordChars.copyOf()
+        val newCopy = newPasswordChars.copyOf()
+        try {
+            val endpoint = adminRotationEndpoint()
+            if (endpoint.isBlank()) throw SecurityException("Admin rotation endpoint is not configured.")
+            val appCtx = context ?: throw SecurityException("Application context unavailable for admin rotation.")
+            val idToken = auth.currentUser?.getIdToken(false)?.await()?.token
+                ?: throw SecurityException("An active Admin session is required to rotate credentials.")
+            val oldUsername = AdminEncryptedCredentialStore.getActiveAdminUsername(appCtx)
+
+            val appCheckToken = runCatching {
+                withTimeoutOrNull(1_500L) {
+                    FirebaseAppCheck.getInstance().getAppCheckToken(false).await().token
+                }
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: throw SecurityException("App Check token unavailable; admin rotation requires App Check.")
+
+            val certSha256 = resolveRuntimeSigningCertSha256(context)
+            val bodyJson = JSONObject().apply {
+                put("currentPassword", String(currentCopy))
+                put("newUsername", newUsername.trim())
+                put("newPassword", String(newCopy))
+                if (biometricActionSignatureHex.isNotBlank()) {
+                    put("biometricSignature", biometricActionSignatureHex)
+                }
+            }.toString()
+
+            val reqBuilder = Request.Builder()
+                .url(endpoint)
+                .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("Authorization", "Bearer $idToken")
+                .header("X-Firebase-AppCheck", appCheckToken)
+            if (certSha256.isNotBlank()) reqBuilder.header("X-WCI-App-Cert-Sha256", certSha256)
+
+            com.waqar.institute.security.HardwareDpopRequestSigner.attachDpopHeaders(
+                builder = reqBuilder,
+                context = context,
+                httpMethod = "POST",
+                url = endpoint,
+                rawBody = bodyJson
+            )
+
+            val responseJson = tokenExchangeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val msg = runCatching { JSONObject(body).optString("error") }.getOrNull()?.takeIf { it.isNotBlank() }
+                        ?: "Admin rotation rejected by server (HTTP ${resp.code})."
+                    throw SecurityException(msg)
+                }
+                JSONObject(body)
+            }
+
+            val freshToken = responseJson.optString("customToken", "")
+            if (freshToken.isBlank()) throw SecurityException("Server did not return a refreshed Admin session token.")
+            auth.signInWithCustomToken(freshToken).await()
+
+            val cleanNew = normalizeUsername(responseJson.optString("username", newUsername))
+            require(cleanNew.length >= 3) { "Server returned an invalid admin username." }
+
+            // Local Keystore/EncryptedSharedPreferences sync happens ONLY after server success.
+            val vaultChars = newCopy.copyOf()
+            try {
+                AdminEncryptedCredentialStore.saveUpdatedAdminCredentials(
+                    context = appCtx,
+                    newUsername = cleanNew,
+                    newPasswordChars = vaultChars,
+                    previousUsernameHint = oldUsername
+                )
+            } finally {
+                Arrays.fill(vaultChars, '\u0000')
+            }
+
+            val argonDigest = Argon2CredentialHasher.hashPasswordArgon2id(newCopy.copyOf())
+            val pbkdf2Parity = Argon2CredentialHasher.hashPasswordPbkdf2WebParity(newCopy.copyOf())
+            val safeNow = Timestamp(Date(System.currentTimeMillis() - 1000L))
+            val updatedCred = PortalCredential(
+                username = cleanNew,
+                passwordHash = argonDigest.encodedHash,
+                passwordSalt = argonDigest.saltBase64,
+                role = PortalRole.ADMIN.key,
+                linkedEntityId = "ADMIN_ROOT",
+                displayName = responseJson.optString("displayName", "").ifBlank { cleanNew },
+                assignedByUid = auth.currentUser?.uid.orEmpty(),
+                active = true,
+                isAdmin = true,
+                portalRoles = listOf(PortalRole.ADMIN.key),
+                createdAt = safeNow,
+                pbkdf2ParityHash = pbkdf2Parity.hashHex,
+                pbkdf2ParitySalt = pbkdf2Parity.saltHex
+            )
+            if (oldUsername.isNotBlank() && oldUsername != cleanNew) {
+                InstituteRepository.localCredentialsCache.remove(oldUsername)
+            }
+            InstituteRepository.cacheCredentialLocally(updatedCred)
+            Result.success(updatedCred)
+        } finally {
+            Arrays.fill(currentCopy, '\u0000')
+            Arrays.fill(newCopy, '\u0000')
+        }
+    }
+
     /**
      * Updates the Admin's own username and password immediately inside EncryptedSharedPreferences/Keystore
      * (SHA-256 hash) for offline/online <0.1s login AND syncs to Cloud Firestore asynchronously.
@@ -1407,7 +1532,7 @@ class FirebaseAuthServiceProvider(
             throw SecurityException(resetRate.message)
         }
         require(cleanNew.length >= 3) { "Admin username must be at least 3 characters." }
-        require(rawPass.length >= 4) { "Admin password must be at least 4 characters." }
+        require(rawPass.length >= 8) { "Admin password must be at least 8 characters." }
 
         val targetCtx = context
         if (targetCtx != null) {

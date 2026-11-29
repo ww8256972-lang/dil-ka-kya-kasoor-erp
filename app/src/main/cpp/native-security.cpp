@@ -14,6 +14,9 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <pthread.h>
+#include <sched.h>
+#include <sys/resource.h>
+#include <cerrno>
 #include <sys/stat.h>
 #include <sys/ptrace.h>
 #include <sys/syscall.h>
@@ -39,6 +42,8 @@
 namespace {
 
 static std::atomic<bool> g_tamperDetected{false};
+// Exported via JNI `nativeSetUiFrameBusy`: native security scans yield while UI frames are busy.
+std::atomic<bool> g_uiFrameBusy{false};
 static std::atomic<bool> gHighSecurityExamMode{false};
 static std::atomic<uint64_t> gBaselineTextSegmentChecksum{0ULL};
 static std::atomic<uint32_t> gBaselineDexCrc32{0U};
@@ -92,10 +97,61 @@ static inline void secureZeroMemory(void* ptr, size_t len) noexcept {
     return (stat(path, &buffer) == 0);
 }
 
+// ============================================================================
+// 64 KB MICRO-CHUNKED NATIVE SCANNING + COOPERATIVE UI-FRAME PAUSE + LOW NICE
+// ============================================================================
+
+constexpr size_t WCI_NATIVE_SCAN_CHUNK_BYTES = 65536; // 64 KB micro-chunks on slow eMMC / old CPUs
+constexpr int WCI_SCAN_PAUSE_MS = 5;                  // yield between chunks
+constexpr int WCI_UI_BUSY_PAUSE_MS = 8;               // pause when UI frame busy; bounded per chunk
+constexpr int WCI_LOWEST_NICE = 19;                   // Linux lowest priority; kernel preempts for RenderThread
+
+void wciSetUiFrameBusyInternal(bool busy) noexcept {
+    g_uiFrameBusy.store(busy, std::memory_order_relaxed);
+}
+
+// Between every 64 KB chunk: sleep 8ms while UI busy else 5ms. No unbounded wait; scan finishes.
+void wciMicroChunkPace() noexcept {
+    const int ms = g_uiFrameBusy.load(std::memory_order_relaxed) ? WCI_UI_BUSY_PAUSE_MS : WCI_SCAN_PAUSE_MS;
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+
+// Every background native security worker thread at startup. Safe graceful fallbacks; never crash.
+void wciApplyBackgroundNativeScheduling() noexcept {
+#if defined(__linux__) || defined(__ANDROID__)
+    // 1. lowest Linux nice priority
+    setpriority(PRIO_PROCESS, 0, WCI_LOWEST_NICE);
+
+    // 2. SCHED_IDLE; fallback SCHED_BATCH then nice=19 if SELinux/OEM restricts.
+    sched_param param{};
+    param.sched_priority = 0;
+    if (sched_setscheduler(0, SCHED_IDLE, &param) != 0) {
+        if (sched_setscheduler(0, SCHED_BATCH, &param) != 0) {
+            setpriority(PRIO_PROCESS, 0, WCI_LOWEST_NICE);
+        }
+    }
+    setpriority(PRIO_PROCESS, 0, WCI_LOWEST_NICE);
+#endif
+}
+
+// Optional pin background scanner to single efficiency core CPU0 ONLY if >=2 CPUs + affinity works.
+void wciPinBackgroundScannerToEfficiencyCore() noexcept {
+#if defined(__linux__) || defined(__ANDROID__)
+    const long online = sysconf(_SC_NPROCESSORS_ONLN);
+    if (online < 2) return;
+    cpu_set_t set{};
+    CPU_ZERO(&set);
+    if (sched_getaffinity(0, sizeof(set), &set) != 0) return; // fail safe
+    CPU_ZERO(&set);
+    CPU_SET(0, &set); // efficiency core CPU0
+    (void)sched_setaffinity(0, sizeof(set), &set); // ignore OEM/SELinux restriction
+#endif
+}
+
 // Scans /proc/self/maps and /proc/self/status directly via kernel syscalls for Frida,
 // Xposed, Riru, Substrate, Zygisk, LSPosed, MT Manager io_redirect, memfd, & TracerPid
 static bool scanKernelMapsAndTracerForHooks(bool checkExtendedTokens = true) noexcept {
-    char buf[4096];
+    char buf[WCI_NATIVE_SCAN_CHUNK_BYTES];
     int statusFd = raw_sys_openat("/proc/self/status", O_RDONLY | O_CLOEXEC);
     if (statusFd >= 0) {
         ssize_t n = raw_sys_read(statusFd, buf, sizeof(buf) - 1);
@@ -115,9 +171,9 @@ static bool scanKernelMapsAndTracerForHooks(bool checkExtendedTokens = true) noe
     int mapsFd = raw_sys_openat("/proc/self/maps", O_RDONLY | O_CLOEXEC);
     if (mapsFd >= 0) {
         std::string window;
-        window.reserve(8192);
+        window.reserve(WCI_NATIVE_SCAN_CHUNK_BYTES + 128);
         ssize_t n;
-        while ((n = raw_sys_read(mapsFd, buf, sizeof(buf) - 1)) > 0) {
+        while ((n = raw_sys_read(mapsFd, buf, sizeof(buf))) > 0) {
             for (ssize_t i = 0; i < n; ++i) {
                 char c = buf[i];
                 if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
@@ -142,6 +198,7 @@ static bool scanKernelMapsAndTracerForHooks(bool checkExtendedTokens = true) noe
             if (window.size() > 128) {
                 window.erase(0, window.size() - 128);
             }
+            wciMicroChunkPace(); // between every 64 KB chunk; bounded; accuracy preserved
         }
         raw_sys_close(mapsFd);
     }
@@ -496,7 +553,7 @@ bool verifyApkDexAndSignatureDigest(const char* apkPath, bool isDebuggableBuild)
         const off_t tailWindow = (fileSize > 65536) ? 65536 : fileSize;
         raw_sys_lseek(fd, fileSize - tailWindow, SEEK_SET);
         std::vector<uint8_t> tailBuf(static_cast<size_t>(tailWindow));
-        ssize_t readTail = raw_sys_read(fd, tailBuf.data(), tailBuf.size());
+        ssize_t readTail = raw_sys_read(fd, tailBuf.data(), tailBuf.size()); // <=64 KB tail chunk
         if (readTail > 0) {
             const size_t readLen = static_cast<size_t>(readTail);
             sha256Update(shaCtx, tailBuf.data(), readLen);
@@ -539,9 +596,11 @@ bool verifyApkDexAndSignatureDigest(const char* apkPath, bool isDebuggableBuild)
         std::vector<uint8_t> cdBuf(cdSize);
         size_t totalRead = 0;
         while (totalRead < cdSize) {
-            ssize_t r = raw_sys_read(fd, cdBuf.data() + totalRead, cdSize - totalRead);
+            const size_t want = ((cdSize - totalRead) > WCI_NATIVE_SCAN_CHUNK_BYTES) ? WCI_NATIVE_SCAN_CHUNK_BYTES : (cdSize - totalRead);
+            ssize_t r = raw_sys_read(fd, cdBuf.data() + totalRead, want); // 64 KB micro-chunks
             if (r <= 0) break;
             totalRead += static_cast<size_t>(r);
+            if (totalRead < cdSize) wciMicroChunkPace();
         }
 
         size_t off = 0;
@@ -679,6 +738,8 @@ bool verifyAndMutatePolymorphicState() noexcept {
 std::atomic<bool> gWatchdogRunning{false};
 
 static void* antiTamperWatchdogLoop(void*) noexcept {
+    wciApplyBackgroundNativeScheduling(); // SCHED_IDLE / nice19 / optional CPU0 efficiency core
+    wciPinBackgroundScannerToEfficiencyCore();
     verifyInRamTextSegmentChecksum();
 
     while (gWatchdogRunning.load(std::memory_order_acquire)) {
@@ -802,8 +863,11 @@ static jbyteArray computeHardwareBoundKeyMask(JNIEnv* env, jbyteArray hardwareSe
 
     uint64_t codeDigest = computeCodeSegmentChecksum();
     uint64_t polyState = gPolymorphicRollingKey.load(std::memory_order_relaxed);
-    sha256Update(ctx, reinterpret_cast<const uint8_t*>(&codeDigest), sizeof(codeDigest));
-    sha256Update(ctx, reinterpret_cast<const uint8_t*>(&polyState), sizeof(polyState));
+    uint8_t digestBytes[8];
+    std::memcpy(digestBytes, &codeDigest, sizeof(codeDigest));
+    sha256Update(ctx, digestBytes, sizeof(codeDigest));
+    std::memcpy(digestBytes, &polyState, sizeof(polyState));
+    sha256Update(ctx, digestBytes, sizeof(polyState));
 
     uint8_t derived[32] = {0};
     sha256Final(ctx, derived);
@@ -869,6 +933,10 @@ static jbyteArray JNICALL native_deriveTrustZoneBoundKeyMask(JNIEnv* env, jobjec
         return env->NewByteArray(32);
     }
     return computeHardwareBoundKeyMask(env, hardwareSeed);
+}
+
+static void JNICALL native_setUiFrameBusy(JNIEnv* /* env */, jobject /* thiz */, jboolean busy) {
+    wciSetUiFrameBusyInternal(busy == JNI_TRUE);
 }
 
 static void JNICALL native_setHighSecurityExamWatchdogMode(JNIEnv* /* env */, jobject /* thiz */, jboolean active) {
@@ -1025,11 +1093,12 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /* reserved */) {
         {"verifySelfHealingCodePolymorphism", "()Z", reinterpret_cast<void*>(native_verifySelfHealingCodePolymorphism)},
         {"setHighSecurityExamWatchdogMode", "(Z)V", reinterpret_cast<void*>(native_setHighSecurityExamWatchdogMode)},
         {"isRuntimeTamperDetected", "()Z", reinterpret_cast<void*>(native_isRuntimeTamperDetected)},
-        {"verifyReleaseSigningCertPin", "(Ljava/lang/String;)Z", reinterpret_cast<void*>(native_verifyReleaseSigningCertPin)}
+        {"verifyReleaseSigningCertPin", "(Ljava/lang/String;)Z", reinterpret_cast<void*>(native_verifyReleaseSigningCertPin)},
+        {"nativeSetUiFrameBusy", "(Z)V", reinterpret_cast<void*>(native_setUiFrameBusy)}
     };
     jclass waqarBridgeCls = env->FindClass("com/waqar/institute/security/NativeSecurityBridge");
     if (waqarBridgeCls != nullptr) {
-        env->RegisterNatives(waqarBridgeCls, waqarBridgeMethods, 8);
+        env->RegisterNatives(waqarBridgeCls, waqarBridgeMethods, 9);
         env->DeleteLocalRef(waqarBridgeCls);
     } else {
         env->ExceptionClear();

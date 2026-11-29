@@ -93,6 +93,14 @@ object NativeSecurityBridge {
     @Keep
     external fun nativeArmAntiMemoryDumpVault(): Boolean
 
+    @Keep
+    external fun nativeSetUiFrameBusy(busy: Boolean)
+
+    /** Sets native scan pause flag while UI frame is busy; native scanner sleeps 8ms per 64KB chunk. */
+    fun setUiFrameBusy(busy: Boolean) {
+        if (isNativeLibraryLoaded) runCatching { nativeSetUiFrameBusy(busy) }
+    }
+
     /**
      * [A2] Arms kernel-level anti-dump protection (`PR_SET_DUMPABLE=0`, `PR_SET_PTRACER=0`,
      * and `MADV_DONTDUMP` guard page verification) inside `libwaqar_native_security.so`.

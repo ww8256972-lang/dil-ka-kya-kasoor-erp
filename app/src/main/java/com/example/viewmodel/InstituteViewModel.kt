@@ -792,7 +792,7 @@ class InstituteViewModel(
     ) {
         val currentUsername = _uiState.value.userProfile?.username?.takeIf { it.isNotBlank() }
             ?: appContext?.let { com.example.security.AdminEncryptedCredentialStore.getActiveAdminUsername(it) }
-            ?: "waqar"
+            ?: ""
         val newPasswordChars = newPassword.toCharArray()
         viewModelScope.launch {
             val result = authServiceProvider.updateAdminOwnCredentials(
@@ -820,6 +820,65 @@ class InstituteViewModel(
                 postMessage("Admin credentials updated (Keystore + Cloud): @${updatedCred.username}. Use new login immediately offline or online.")
             }.onFailure { err ->
                 postMessage("Could not update Admin credentials: ${err.localizedMessage}")
+            }
+        }
+    }
+
+    /**
+     * Server-authoritative instant Admin username/password rotation.
+     * Calls Cloud Functions first, then syncs the local Keystore vault only on success.
+     */
+    fun rotateAdminPortalCredentials(
+        currentPassword: String,
+        newUsername: String,
+        newPassword: String,
+        confirmPassword: String,
+        biometricActionSignatureHex: String = ""
+    ) {
+        if (newPassword != confirmPassword) {
+            postMessage("New password and confirmation do not match.")
+            return
+        }
+        if (newPassword.length < 8) {
+            postMessage("New admin password must be at least 8 characters.")
+            return
+        }
+        if (currentPassword.isBlank() || newUsername.isBlank()) {
+            postMessage("Current password and new username are required.")
+            return
+        }
+        if (_uiState.value.activePortalRole != PortalRole.ADMIN) {
+            postMessage("Only Admin can rotate admin credentials.")
+            return
+        }
+        val currentChars = currentPassword.toCharArray()
+        val newChars = newPassword.toCharArray()
+        viewModelScope.launch {
+            try {
+                val result = authServiceProvider.rotateAdminPortalCredentialsServer(
+                    currentPasswordChars = currentChars,
+                    newUsername = newUsername,
+                    newPasswordChars = newChars,
+                    biometricActionSignatureHex = biometricActionSignatureHex
+                )
+                result.onSuccess { rotated ->
+                    _uiState.value.userProfile?.let { profile ->
+                        _uiState.update { it.copy(userProfile = profile.copy(username = rotated.username)) }
+                    }
+                    recordAudit(
+                        action = "ROTATE_ADMIN_PORTAL_CREDENTIALS",
+                        module = "M01_AUTH",
+                        targetId = rotated.username,
+                        severity = "WARNING",
+                        details = "Admin credentials rotated server-authoritatively; old username/password invalidated on Firestore and local Keystore vault."
+                    )
+                    postMessage("Admin credentials rotated. Old username/password no longer works; use new credentials immediately.")
+                }.onFailure { err ->
+                    postMessage("Admin rotation failed: ${err.localizedMessage}")
+                }
+            } finally {
+                java.util.Arrays.fill(currentChars, '\u0000')
+                java.util.Arrays.fill(newChars, '\u0000')
             }
         }
     }
@@ -3389,7 +3448,7 @@ class InstituteViewModel(
                 val existingCourseIds = _uiState.value.courses.map { it.id }.toSet()
                 var restoredCount = 0
 
-                root.optJSONArray("courses")?.let { arr ->
+                root.optJSONArray("courses")?.let { arr: org.json.JSONArray ->
                     for (i in 0 until arr.length()) {
                         val o = arr.getJSONObject(i)
                         val cid = o.optString("id")
@@ -3409,7 +3468,7 @@ class InstituteViewModel(
                         }
                     }
                 }
-                root.optJSONArray("batches")?.let { arr ->
+                root.optJSONArray("batches")?.let { arr: org.json.JSONArray ->
                     for (i in 0 until arr.length()) {
                         val o = arr.getJSONObject(i)
                         val bid = o.optString("id")
@@ -3436,7 +3495,7 @@ class InstituteViewModel(
                         }
                     }
                 }
-                root.optJSONArray("students")?.let { arr ->
+                root.optJSONArray("students")?.let { arr: org.json.JSONArray ->
                     for (i in 0 until arr.length()) {
                         val o = arr.getJSONObject(i)
                         val sid = o.optString("id")

@@ -24,7 +24,7 @@ const P = mod._pure || {};
 
 // ---- Require _pure exports ----
 test('_pure security helpers are exported', () => {
-  for (const k of ['constantTimeHexEquals','constantTimeStringEquals','sanitizeDocKey','normalizeUsername','isSecurityAttackPrompt','resolveAuthoritativeRole','applySecurityHeaders','validateDpopClaims','evaluateAuthoritativeExamGrading']) {
+  for (const k of ['constantTimeHexEquals','constantTimeStringEquals','sanitizeDocKey','normalizeUsername','isSecurityAttackPrompt','resolveAuthoritativeRole','applySecurityHeaders','validateDpopClaims','evaluateAuthoritativeExamGrading','normalizeAdminUsername','validateAdminRotationInput','computeAdminPasswordHashes','isAdminAuthorized']) {
     assert.equal(typeof P[k], 'function', `missing _pure.${k}`);
   }
 });
@@ -293,4 +293,37 @@ test('evaluateAuthoritativeExamGrading: 100% score gets grade A+', () => {
   assert.equal(grading.grade, 'A+');
   assert.equal(grading.passed, true);
   assert.equal(grading.status, 'PASSED');
+});
+
+// ---- Admin credential rotation (server-authoritative) ----
+test('validateAdminRotationInput: rejects blank username, weak current/new password', () => {
+  const valid = { currentPassword: 'CurrentPass123', newUsername: '  NewDirector_01 ', newPassword: 'SuperSecret123' };
+  assert.equal(P.validateAdminRotationInput(valid).ok, true);
+  assert.equal(P.validateAdminRotationInput(valid).newUsername, 'newdirector_01');
+
+  assert.equal(P.validateAdminRotationInput({ ...valid, currentPassword: '' }).ok, false);
+  assert.equal(P.validateAdminRotationInput({ ...valid, newUsername: '  ' }).ok, false);
+  assert.equal(P.validateAdminRotationInput({ ...valid, newPassword: 'short' }).ok, false);
+  assert.equal(P.validateAdminRotationInput({ ...valid, newPassword: '1234567' }).ok, false);
+  assert.equal(P.validateAdminRotationInput({ ...valid, newPassword: '' }).ok, false);
+});
+
+test('rotateAdminPortalCredentials: wrong currentPassword rejected by PBKDF2 constant-time verifier', () => {
+  const salt = '11'.repeat(16);
+  const hashes = P.computeAdminPasswordHashes('CorrectCurrent123', salt);
+  assert.equal(hashes.iterations >= 120000, true);
+  assert.equal(P.verifyPbkdf2Hex('CorrectCurrent123', hashes.passwordSalt, hashes.passwordHash), true);
+  assert.equal(P.verifyPbkdf2Hex('WrongCurrent123', hashes.passwordSalt, hashes.passwordHash), false);
+  assert.equal(P.verifyPbkdf2Hex('CorrectCurrent123', hashes.pbkdf2ParitySalt, hashes.pbkdf2ParityHash), true);
+});
+
+test('rotateAdminPortalCredentials: non-admin caller rejected', () => {
+  assert.equal(P.isAdminAuthorized({ role: 'student' }, { isAdmin: false, role: 'student' }), false);
+  assert.equal(P.isAdminAuthorized({ role: 'teacher' }, { isAdmin: false, role: 'teacher' }), false);
+  assert.equal(P.isAdminAuthorized({ role: 'admin' }, { isAdmin: true, role: 'admin' }), true);
+});
+
+test('normalizeAdminUsername: rotation username normalized to safe Firestore doc key', () => {
+  assert.equal(P.normalizeAdminUsername('  Admin/New  '), 'admin_new');
+  assert.equal(P.normalizeAdminUsername(''), '');
 });

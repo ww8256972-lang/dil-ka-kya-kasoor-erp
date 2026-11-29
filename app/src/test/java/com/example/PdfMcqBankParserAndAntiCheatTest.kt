@@ -416,13 +416,14 @@ class PdfMcqBankParserAndAntiCheatTest {
     @Test
     fun adminFaceVault_and_waqarPbkdf2Parity_verifyMasterPhotoAndConvertedAdmin() = kotlinx.coroutines.runBlocking {
         // 1. Verify PBKDF2-HMAC-SHA256 (12,000 iterations, 32-char hex CSPRNG salt) for `waqar`
-        val waqarDigest = com.example.auth.Argon2CredentialHasher.hashPasswordPbkdf2WebParity("waqar".toCharArray())
+        val testPassword = "ParityTestPass_${System.nanoTime()}".toCharArray()
+        val waqarDigest = com.example.auth.Argon2CredentialHasher.hashPasswordPbkdf2WebParity(testPassword.copyOf())
         assertEquals(64, waqarDigest.hashHex.length)
         assertEquals(32, waqarDigest.saltHex.length)
         assertEquals(12_000, waqarDigest.iterations)
         assertTrue(
             com.example.auth.Argon2CredentialHasher.verifyPasswordConstantTime(
-                passwordChars = "waqar".toCharArray(),
+                passwordChars = testPassword.copyOf(),
                 storedEncodedHash = waqarDigest.hashHex,
                 legacySaltHex = waqarDigest.saltHex
             )
@@ -469,7 +470,7 @@ class PdfMcqBankParserAndAntiCheatTest {
         )
         org.junit.Assert.assertFalse(
             "Weak slug123 passwords must be rejected",
-            com.waqar.institute.biometric.AdminFaceConversionAndGateManager.isStrongAdminPassword("waqar123")
+            com.waqar.institute.biometric.AdminFaceConversionAndGateManager.isStrongAdminPassword("shortpass123")
         )
 
         // Matching the enrolled Admin photo against the Admin Vault must succeed (>= 0.85 cosine similarity)
