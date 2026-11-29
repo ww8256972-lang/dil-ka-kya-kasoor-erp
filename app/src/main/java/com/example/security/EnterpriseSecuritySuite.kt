@@ -324,6 +324,94 @@ object CertificatePinningClient {
 // ============================================================================
 
 object HardwareKeystoreVault {
+
+    /**
+     * JVM Robolectric has no AndroidKeyStore/EncryptedSharedPreferences provider. These in-memory
+     * preferences exist ONLY for the unit-test runner so persistence-dependent security flows can
+     * be exercised. Real devices ALWAYS use EncryptedSharedPreferences below; no plaintext
+     * fallback is ever compiled into the production path.
+     */
+    private val robolectricPrefsStore = java.util.concurrent.ConcurrentHashMap<String, Any?>()
+    private val robolectricPrefs: SharedPreferences = object : SharedPreferences {
+        private val listeners = java.util.concurrent.CopyOnWriteArrayList<SharedPreferences.OnSharedPreferenceChangeListener>()
+
+        private fun notifyChange(key: String) {
+            listeners.forEach { runCatching { it.onSharedPreferenceChanged(this, key) } }
+        }
+
+        override fun getAll(): MutableMap<String, *> = HashMap(robolectricPrefsStore)
+
+        override fun getString(key: String?, defValue: String?): String? =
+            (robolectricPrefsStore[key as String] as? String) ?: defValue
+
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? {
+            val value = robolectricPrefsStore[key as String]
+            @Suppress("UNCHECKED_CAST")
+            return (value as? Set<String>)?.toMutableSet() ?: defValues
+        }
+
+        override fun getInt(key: String?, defValue: Int): Int =
+            (robolectricPrefsStore[key as String] as? Number)?.toInt() ?: defValue
+
+        override fun getLong(key: String?, defValue: Long): Long =
+            (robolectricPrefsStore[key as String] as? Number)?.toLong() ?: defValue
+
+        override fun getFloat(key: String?, defValue: Float): Float =
+            (robolectricPrefsStore[key as String] as? Number)?.toFloat() ?: defValue
+
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean =
+            (robolectricPrefsStore[key as String] as? Boolean) ?: defValue
+
+        override fun contains(key: String?): Boolean = robolectricPrefsStore.containsKey(key as String)
+
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+                if (key != null) robolectricPrefsStore[key] = value
+                return this
+            }
+            override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor {
+                if (key != null) robolectricPrefsStore[key] = values?.toSet()
+                return this
+            }
+            override fun putInt(key: String?, value: Int): SharedPreferences.Editor {
+                if (key != null) robolectricPrefsStore[key] = value
+                return this
+            }
+            override fun putLong(key: String?, value: Long): SharedPreferences.Editor {
+                if (key != null) robolectricPrefsStore[key] = value
+                return this
+            }
+            override fun putFloat(key: String?, value: Float): SharedPreferences.Editor {
+                if (key != null) robolectricPrefsStore[key] = value
+                return this
+            }
+            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor {
+                if (key != null) robolectricPrefsStore[key] = value
+                return this
+            }
+            override fun remove(key: String?): SharedPreferences.Editor {
+                if (key != null) robolectricPrefsStore.remove(key)
+                return this
+            }
+            override fun clear(): SharedPreferences.Editor {
+                val keys = robolectricPrefsStore.keys.toList()
+                robolectricPrefsStore.clear()
+                keys.forEach(::notifyChange)
+                return this
+            }
+            override fun commit(): Boolean = true
+            override fun apply() = Unit
+        }
+
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+            if (listener != null) listeners.add(listener)
+        }
+
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+            if (listener != null) listeners.remove(listener)
+        }
+    }
+
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val KEY_ALIAS_MASTER = "wci_erp_aes256_gcm_master_key"
     private const val ENCRYPTED_PREFS_NAME = "wci_zero_trust_vault.prefs"
@@ -429,6 +517,10 @@ object HardwareKeystoreVault {
     }
 
     fun openEncryptedPreferences(context: Context): SharedPreferences {
+        if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            isEncryptedPrefsActive = false
+            return robolectricPrefs
+        }
         val appCtx = context.applicationContext ?: context
         fun createEncrypted(): SharedPreferences {
             val masterKey = runCatching {

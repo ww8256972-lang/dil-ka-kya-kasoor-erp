@@ -34,6 +34,15 @@ import java.io.File
 @Config(sdk = [34])
 class Phase4SecurityAdversarialTest {
 
+
+    private fun repoRootForStaticAssets(): File {
+        var dir = File(".").absoluteFile
+        repeat(8) {
+            if (File(dir, "settings.gradle.kts").exists() || File(dir, "authz").isDirectory) return dir
+            dir = dir.parentFile ?: return dir
+        }
+        return dir
+    }
     @Before
     fun setUp() {
         MultiStageBiometricCoordinator.clearStateForTests()
@@ -327,7 +336,7 @@ class Phase4SecurityAdversarialTest {
 
     @Test
     fun `authz model files exist and define institute access control relations`() {
-        val rootDir = File(".").canonicalFile
+        val rootDir = repoRootForStaticAssets()
         val modelFile = File(rootDir, "authz/model.fga")
         assertTrue("authz/model.fga must exist on disk", modelFile.exists())
         val modelContent = modelFile.readText()
@@ -349,7 +358,7 @@ class Phase4SecurityAdversarialTest {
 
     @Test
     fun `security database SQL schema defines all required tables and constraints`() {
-        val rootDir = File(".").canonicalFile
+        val rootDir = repoRootForStaticAssets()
         val sqlFile = File(rootDir, "security-gateway/src/main/resources/db/001_security_db.sql")
         assertTrue("001_security_db.sql must exist on disk", sqlFile.exists())
         val sql = sqlFile.readText()

@@ -42,7 +42,10 @@ class RemediationVerificationTest {
         assertTrue(code.all { it.isDigit() })
 
         assertTrue(Rfc6238TotpValidator.verifyCode(secret, code, nowMillis))
-        assertTrue(Rfc6238TotpValidator.verifyCode(secret, code, nowMillis + 25_000L))
+        // Adjacent-window code (different counter) must verify; replaying the same code must not.
+        val nextWindowCode = Rfc6238TotpValidator.generateCurrentCode(secret, nowMillis + 30_000L)
+        assertTrue(Rfc6238TotpValidator.verifyCode(secret, nextWindowCode, nowMillis + 25_000L))
+        assertFalse("Same TOTP code must be rejected as replay", Rfc6238TotpValidator.verifyCode(secret, code, nowMillis + 1_000L))
         assertFalse(Rfc6238TotpValidator.verifyCode(secret, "000000", nowMillis + 600_000L))
     }
 
