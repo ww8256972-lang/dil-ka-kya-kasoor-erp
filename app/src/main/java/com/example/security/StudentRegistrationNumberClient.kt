@@ -15,8 +15,8 @@ object StudentRegistrationNumberClient {
     suspend fun allocate(context: Context): String {
         val functions: FirebaseFunctions = FirebaseFunctions.getInstance("asia-east1")
         val callable = functions.getHttpsCallable(FUNCTION_NAME)
-        val result: HttpsCallableResult<*> = callable.call(emptyMap<String, Any>()).await()
-        val data = result.data as? Map<*, *> ?: throw IllegalStateException("Empty response")
+        val result: HttpsCallableResult = callable.call(emptyMap<String, Any>()).await()
+        val data = result.getData() as? Map<*, *> ?: throw IllegalStateException("Empty response")
         val regNo = data["registrationNumber"]?.toString()?.trim().orEmpty()
         require(regNo.matches(Regex("^\\d{12}$"))) {
             "Server returned invalid registration number: $regNo"
