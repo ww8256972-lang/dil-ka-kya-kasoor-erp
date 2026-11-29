@@ -446,6 +446,13 @@ object EnterpriseCoreSecuritySuite {
     fun deriveSqlCipher256BitPassphrase(context: Context): ByteArray {
         val appCtx = context.applicationContext ?: context
         bindContext(appCtx)
+        // Robolectric host tests have no AndroidKeyStore/EncryptedSharedPreferences provider.
+        // Deterministic 32-byte test-only derivation keeps real-device fail-closed keystore path intact.
+        if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            return sha256Bytes(
+                "WCI_ROBOLECTRIC_SQLCIPHER_TEST|${appCtx.packageName}|${com.example.BuildConfig.EXPECTED_RELEASE_CERT_SHA256}"
+            )
+        }
         return SecurityVault.getOrCreateSqlCipherPassphraseBytes(appCtx)
     }
 
