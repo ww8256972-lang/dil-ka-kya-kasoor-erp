@@ -18,6 +18,9 @@ jobs:
     name: Build, Lint, Test & Package Debug + Release APKs
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      GRADLE_OPTS: "-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dorg.gradle.daemon=false"
+      JAVA_OPTS: "-Xmx4096m"
 
     steps:
       # 1. Checkout repository
@@ -164,13 +167,13 @@ jobs:
       # 8. Validate Gradle project configuration
       - name: Validate Project Configuration
         run: |
-          gradle help --stacktrace
+          gradle -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8" -Dkotlin.daemon.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" help --stacktrace
 
       # 9. Run KSP & Kotlin compilation (with explicit compiler error diagnostics)
       - name: Compile Debug Kotlin Sources
         run: |
           set -o pipefail
-          gradle :app:kspDebugKotlin :app:compileDebugKotlin --stacktrace 2>&1 | tee kotlin-compile.log || {
+          gradle -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8" -Dkotlin.daemon.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" :app:kspDebugKotlin :app:compileDebugKotlin --stacktrace 2>&1 | tee kotlin-compile.log || {
             echo "=== FIRST KOTLIN / KSP COMPILER ERRORS ==="
             grep -E "^e: |Unresolved reference|Type mismatch|Cannot find symbol|Exception in thread|OutOfMemoryError" kotlin-compile.log || true
             exit 1
@@ -179,17 +182,17 @@ jobs:
       # 10. Run Android Lint check
       - name: Run Android Lint
         run: |
-          gradle :app:lintDebug --stacktrace
+          gradle -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8" -Dkotlin.daemon.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" :app:lintDebug --stacktrace
 
       # 11. Run Unit Tests
       - name: Run Unit Tests
         run: |
-          gradle :app:testDebugUnitTest --stacktrace
+          gradle -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8" -Dkotlin.daemon.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" :app:testDebugUnitTest --stacktrace
 
       # 12. Assemble Debug APK & Signed Release APK
       - name: Assemble Debug & Release APKs
         run: |
-          gradle :app:assembleDebug :app:assembleRelease -PenableNativeCxxBuild=true --stacktrace
+          gradle -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8" -Dkotlin.daemon.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" :app:assembleDebug :app:assembleRelease -PenableNativeCxxBuild=true --stacktrace
 
       # 13. Verify Debug & Release APKs exist on disk
       - name: Verify Generated Debug APK Exists

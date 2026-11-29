@@ -17,6 +17,9 @@ jobs:
     name: Build Signed Release APK & Publish GitHub Release OTA
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      GRADLE_OPTS: "-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dorg.gradle.daemon=false"
+      JAVA_OPTS: "-Xmx4096m"
 
     steps:
       - name: Checkout Repository
@@ -142,11 +145,11 @@ jobs:
 
       - name: Validate Project Configuration
         run: |
-          gradle help --stacktrace
+          gradle -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8" -Dkotlin.daemon.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" help --stacktrace
 
       - name: Build Signed Release APK (WhatsApp / GitHub OTA)
         run: |
-          gradle :app:assembleRelease -PenableNativeCxxBuild=true --stacktrace
+          gradle -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC -Dfile.encoding=UTF-8" -Dkotlin.daemon.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" :app:assembleRelease -PenableNativeCxxBuild=true --stacktrace
 
       - name: Verify Signed Release APK & Compute SHA-256 Checksum
         id: apk_checksum
