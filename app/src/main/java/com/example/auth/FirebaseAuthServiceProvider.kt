@@ -808,6 +808,10 @@ class FirebaseAuthServiceProvider(
         }
         return runCatching {
             val adminCtx = context ?: activityContext
+            // First-run setup is ONE-TIME only. If admin already provisioned, never re-create.
+            if (AdminEncryptedCredentialStore.isAdminConfigured(adminCtx)) {
+                return@runCatching AuthPortalResult.Failure("Admin account already configured. Please sign in with the saved username and password.")
+            }
             val localChars = rawPassword.toCharArray()
             try {
                 AdminEncryptedCredentialStore.completeFirstRunAdminSetup(
