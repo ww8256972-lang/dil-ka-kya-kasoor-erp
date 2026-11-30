@@ -22,3 +22,18 @@ debug.keystore
 *-debug.log
 *firebase-adminsdk*.json
 
+# Secrets / signing / env (never commit; never print values)
+.env.*
+!.env.example
+*.env
+*.jks
+*.keystore
+*.p12
+*.pem
+*.cer
+*.der
+*.pkcs12
+*service-account*.json
+*.service-account*.json
+node_modules/
+**/node_modules/

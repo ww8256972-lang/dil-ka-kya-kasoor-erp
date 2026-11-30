@@ -33,26 +33,18 @@ data class FirestoreErrorInfo(
     )
 
     fun toJsonString(): String {
+        // PII-safe structured log: no email, display name, photo, uid, tenant, or provider identity.
         return JSONObject().apply {
-            put("error", error)
+            put("error", error.take(500))
             put("operationType", operationType)
-            put("path", path ?: JSONObject.NULL)
+            put("path", (path ?: "").take(300).ifBlank { JSONObject.NULL })
             put("authInfo", JSONObject().apply {
-                put("userId", authInfo.userId ?: JSONObject.NULL)
-                put("email", authInfo.email ?: JSONObject.NULL)
+                put("userId", JSONObject.NULL)
+                put("email", JSONObject.NULL)
                 put("emailVerified", authInfo.emailVerified ?: JSONObject.NULL)
                 put("isAnonymous", authInfo.isAnonymous ?: JSONObject.NULL)
-                put("tenantId", authInfo.tenantId ?: JSONObject.NULL)
-                put("providerInfo", JSONArray().apply {
-                    authInfo.providerInfo.forEach { p ->
-                        put(JSONObject().apply {
-                            put("providerId", p.providerId)
-                            put("displayName", p.displayName ?: JSONObject.NULL)
-                            put("email", p.email ?: JSONObject.NULL)
-                            put("photoUrl", p.photoUrl ?: JSONObject.NULL)
-                        })
-                    }
-                })
+                put("tenantId", JSONObject.NULL)
+                put("providerInfo", JSONArray())
             })
         }.toString()
     }
@@ -80,16 +72,16 @@ fun handleFirestoreError(
             providerInfo = currentUser?.providerData?.map { profile ->
                 FirestoreErrorInfo.ProviderInfo(
                     providerId = profile.providerId,
-                    displayName = profile.displayName,
-                    email = profile.email,
-                    photoUrl = profile.photoUrl?.toString()
+                    displayName = null, // redacted
+                    email = null, // redacted
+                    photoUrl = null // redacted
                 )
             } ?: emptyList()
         )
     )
 
     val jsonPayload = errorInfo.toJsonString()
-    Log.e("FirestoreError", jsonPayload, error)
+    Log.e("FirestoreError", jsonPayload)
     throw FirestoreOperationException(jsonPayload, error)
 }
 

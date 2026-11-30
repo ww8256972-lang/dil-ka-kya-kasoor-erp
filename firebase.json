@@ -68,5 +68,8 @@
       "port": 8085
     },
     "singleProjectMode": true
+  },
+  "storage": {
+    "rules": "storage.rules"
   }
 }

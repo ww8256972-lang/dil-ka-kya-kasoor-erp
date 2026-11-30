@@ -1,0 +1,14 @@
+rules_version = '2';
+
+// Firebase Storage — deny-by-default. No production file is moved/deleted.
+// Existing authorized users must still access existing files; before deploying,
+// add explicit match blocks for any real upload/download prefixes discovered.
+// No public read; no client write to private buckets; no role/fee/mark changes here.
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Unknown/private objects: no access. (No proof Firebase Storage is used in this app.)
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

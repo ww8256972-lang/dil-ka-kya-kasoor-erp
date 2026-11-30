@@ -25,7 +25,7 @@
  *    derives `studentId` authoritatively from `decoded.uid`; grades against `/examAnswerKeys/{examId}`.
  */
 
-const { onRequest } = require("firebase-functions/v2/https");
+const { onRequest, onCall, HttpsError } = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const crypto = require("node:crypto");
@@ -822,7 +822,7 @@ exports.issuePortalCustomToken = onRequest(
       "https://gen-lang-client-0309263247.web.app",
       "https://gen-lang-client-0309263247.firebaseapp.com",
     ],
-    timeoutSeconds: 30,
+    timeoutSeconds: 30, maxInstances: 50,
     memory: "256MiB",
   },
   async (req, res) => {
@@ -1036,7 +1036,7 @@ exports.rotateAdminPortalCredentials = onRequest(
       "https://gen-lang-client-0309263247.web.app",
       "https://gen-lang-client-0309263247.firebaseapp.com",
     ],
-    timeoutSeconds: 30,
+    timeoutSeconds: 30, maxInstances: 50,
     memory: "256MiB",
   },
   async (req, res) => {
@@ -1240,7 +1240,7 @@ exports.streamInstituteAiTutor = onRequest(
       "https://gen-lang-client-0309263247.web.app",
       "https://gen-lang-client-0309263247.firebaseapp.com",
     ],
-    timeoutSeconds: 120,
+    timeoutSeconds: 120, maxInstances: 50,
     memory: "256MiB",
   },
   async (req, res) => {
@@ -1634,7 +1634,7 @@ exports.startExamSession = onRequest(
       "https://gen-lang-client-0309263247.web.app",
       "https://gen-lang-client-0309263247.firebaseapp.com",
     ],
-    timeoutSeconds: 30,
+    timeoutSeconds: 30, maxInstances: 50,
     memory: "256MiB",
   },
   async (req, res) => {
@@ -1837,7 +1837,7 @@ exports.gradeExamSubmission = onRequest(
       "https://gen-lang-client-0309263247.web.app",
       "https://gen-lang-client-0309263247.firebaseapp.com",
     ],
-    timeoutSeconds: 60,
+    timeoutSeconds: 60, maxInstances: 50,
     memory: "256MiB",
   },
   async (req, res) => {
@@ -2040,7 +2040,7 @@ exports.sealAuditChainEvent = onRequest(
       "https://gen-lang-client-0309263247.web.app",
       "https://gen-lang-client-0309263247.firebaseapp.com",
     ],
-    timeoutSeconds: 30,
+    timeoutSeconds: 30, maxInstances: 50,
     memory: "256MiB",
   },
   async (req, res) => {
@@ -2171,7 +2171,7 @@ exports.verifyAuditHashChain = onRequest(
       "https://gen-lang-client-0309263247.web.app",
       "https://gen-lang-client-0309263247.firebaseapp.com",
     ],
-    timeoutSeconds: 60,
+    timeoutSeconds: 60, maxInstances: 50,
     memory: "256MiB",
   },
   async (req, res) => {
@@ -2324,35 +2324,35 @@ async function allocateStudentRegistrationNumber(db) {
   });
 }
 
-exports.issueStudentRegistrationNumber = onRequest(
-  { region: "asia-east1", cors: ["https://gen-lang-client-0309263247.web.app","https://gen-lang-client-0309263247.firebaseapp.com"], timeoutSeconds: 30, memory: "256MiB" },
-  async (req, res) => {
-    applySecurityHeaders(res);
-    if (req.method === "OPTIONS") { res.set("Access-Control-Allow-Methods","POST, OPTIONS"); res.set("Access-Control-Allow-Headers","Content-Type, Authorization, X-Firebase-AppCheck"); res.status(204).send(""); return; }
-    if (req.method !== "POST") return res.status(405).json({ error: "Method Not Allowed. Use POST." });
-    const authHeader = String(req.headers.authorization || "").trim();
-    if (!authHeader.startsWith("Bearer ")) return res.status(401).json({ error: "Missing bearer token." });
-    let decoded;
-    try { decoded = await admin.auth().verifyIdToken(authHeader.slice(7).trim()); }
-    catch (_) { return res.status(401).json({ error: "Invalid auth token." }); }
+exports.issueStudentRegistrationNumber = onCall(
+  { region: "asia-east1", cors: ["https://gen-lang-client-0309263247.web.app","https://gen-lang-client-0309263247.firebaseapp.com"], timeoutSeconds: 30, memory: "256MiB", maxInstances: 20 },
+  async (request) => {
+    // Callable contract for FirebaseFunctions.getHttpsCallable. Auth + App Check + admin + rate limit; no hardcoded data.
+    if (!request.auth) throw new HttpsError("unauthenticated", "Authentication required.");
+    if (!request.app) throw new HttpsError("failed-precondition", "App Check verification required.");
+    const decoded = request.auth.token || {};
+    const uid = String(request.auth.uid || "").trim();
+    if (!uid) throw new HttpsError("unauthenticated", "Authentication required.");
     const db = namedDb();
-    const userSnap = await db.collection("users").doc(decoded.uid).get();
+    const userSnap = await db.collection("users").doc(uid).get();
     const userData = userSnap.exists ? (userSnap.data() || {}) : {};
     const isAdmin = userData.isAdmin === true || userData.role === "admin" || (Array.isArray(userData.portalRoles) && userData.portalRoles.includes("admin"));
-    if (!isAdmin) return res.status(403).json({ error: "Admin privileges required." });
+    if (!isAdmin) throw new HttpsError("permission-denied", "Admin privileges required.");
+    const rate = await checkAndConsumeServerRateLimit(`registration:${uid}`, 20);
+    if (!rate.allowed) throw new HttpsError("resource-exhausted", "Too many requests. Please retry later.");
     const maxRetries = 5;
     for (let attempt = 0; attempt < maxRetries; attempt++) {
       try {
         const regNo = await allocateStudentRegistrationNumber(db);
-        return res.status(200).json({ registrationNumber: regNo });
+        return { registrationNumber: regNo };
       } catch (err) {
         const msg = String(err?.message || err);
         if (msg.includes("COLLISION_RETRY") && attempt < maxRetries - 1) continue;
-        if (msg.includes("REGISTRATION_NUMBER_SPACE_EXHAUSTED")) return res.status(503).json({ error: "Registration number space exhausted." });
-        return res.status(500).json({ error: "Failed to allocate registration number." });
+        if (msg.includes("REGISTRATION_NUMBER_SPACE_EXHAUSTED")) throw new HttpsError("resource-exhausted", "Registration number space exhausted.");
+        throw new HttpsError("internal", "Failed to allocate registration number.");
       }
     }
-    return res.status(500).json({ error: "Failed to allocate registration number." });
+    throw new HttpsError("internal", "Failed to allocate registration number.");
   }
 );
 

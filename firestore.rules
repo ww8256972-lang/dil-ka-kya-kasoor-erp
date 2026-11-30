@@ -32,11 +32,9 @@ service cloud.firestore {
           (request.auth.token.email == 'samdkhan8256972@gmail.com' &&
            'email_verified' in request.auth.token &&
            request.auth.token.email_verified == true) ||
-          (request.auth.token.email == 'waqar@portal.waqarinstitute.in' && (
-            ('email_verified' in request.auth.token && request.auth.token.email_verified == true) ||
-            role() == 'admin' ||
-            !exists(/databases/$(database)/documents/portalCredentials/waqar)
-          ))
+          (request.auth.token.email == 'waqar@portal.waqarinstitute.in' &&
+            ('email_verified' in request.auth.token && request.auth.token.email_verified == true) &&
+            role() == 'admin')
         );
     }
 
