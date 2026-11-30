@@ -932,7 +932,7 @@ class FirebaseAuthServiceProvider(
         // LOCAL-FIRST FAST PATH: verify a cached, active, role-matching credential immediately.
         // No network/Firestore/FirebaseAuth wait; unknown/wrong credentials fail closed as incorrect, never network error.
         val localCached = InstituteRepository.getCachedCredentialLocally(cleanUsername)
-        if (localCached != null && localCached.active) {
+        if (selectedRole != PortalRole.ADMIN && localCached != null && localCached.active) {
             val isAllowedForSelectedRole =
                 (isPermittedAdminCandidate && selectedRole == PortalRole.ADMIN && localCached.supportsRole(PortalRole.ADMIN)) ||
                     localCached.supportsRole(selectedRole)
@@ -981,6 +981,44 @@ class FirebaseAuthServiceProvider(
                 ) }
             }
             return@runCatching localSession
+        }
+
+        // ADMIN LOCAL KEYSTORE FAST PATH: verify AdminEncryptedCredentialStore before ANY network/FirebaseAuth call.
+        // No hardcoded username/password; wrong password fails closed; offline admin login never reports network error.
+        if (selectedRole == PortalRole.ADMIN) {
+            val adminCtx = context ?: activityContext
+            val preAdminChars = cleanPassword.toCharArray()
+            val preAdminVerify = try {
+                AdminEncryptedCredentialStore.verifyAdminCredentialsInstant(
+                    context = adminCtx,
+                    rawUsername = cleanUsername,
+                    passwordChars = preAdminChars
+                )
+            } finally {
+                Arrays.fill(preAdminChars, '\u0000')
+            }
+            if (preAdminVerify is AdminEncryptedCredentialStore.AdminVerifyResult.PasswordMismatch) {
+                throw SecurityException("Incorrect username or password.")
+            }
+            if (preAdminVerify is AdminEncryptedCredentialStore.AdminVerifyResult.UsernameNotMatched) {
+                throw SecurityException("Incorrect username or password.")
+            }
+            if (preAdminVerify is AdminEncryptedCredentialStore.AdminVerifyResult.Verified) {
+                val resolvedUid = currentFirebaseUser?.uid ?: "cred_$cleanUsername"
+                val existingLocal = InstituteRepository.getCachedCredentialLocally(cleanUsername)
+                val session = AuthenticatedPortalSession(
+                    firebaseUser = currentFirebaseUser,
+                    sessionUid = resolvedUid,
+                    role = PortalRole.ADMIN,
+                    username = cleanUsername,
+                    displayName = existingLocal?.displayName?.ifBlank { "Waqar Khan (Admin)" }
+                        ?: currentFirebaseUser?.displayName
+                        ?: "Waqar Khan (Admin)",
+                    linkedEntityId = existingLocal?.linkedEntityId?.ifBlank { "ADMIN_ROOT" } ?: "ADMIN_ROOT",
+                    deviceFingerprint = deviceFp
+                )
+                return@runCatching session
+            }
         }
 
         // 0. Zero-Trust Server Custom Token Exchange (mints signed Firebase JWT with { role, portalUid } claims;
