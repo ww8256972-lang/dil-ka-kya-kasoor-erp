@@ -37,3 +37,4 @@ debug.keystore
 *.service-account*.json
 node_modules/
 **/node_modules/
+/third_party/

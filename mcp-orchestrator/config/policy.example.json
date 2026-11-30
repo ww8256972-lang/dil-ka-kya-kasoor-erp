@@ -1,0 +1,8 @@
+{
+  "$comment": "Deny-by-default tool policy. NOTHING is allowed unless listed. Explicit deny wins. Dangerous tools blocked. Read-only default.",
+  "readOnlyDefault": true,
+  "allowedTools": [],
+  "deniedTools": ["*execute*", "*shell*", "*delete*", "*drop*", "*write*", "*deploy*", "*send*", "*pay*"],
+  "dangerousTools": { "mode": "deny", "requireApproval": true },
+  "agentPolicies": {}
+}

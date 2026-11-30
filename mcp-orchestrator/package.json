@@ -1,0 +1,39 @@
+{
+  "name": "mcp-orchestrator",
+  "version": "0.1.0",
+  "description": "Unified, security-first multi-agent orchestration over Model Context Protocol (MCP). Dynamic tool loading + environment-based API key configuration. Catalogs cybersecurity + utility agents from Awesome-MCP-Servers / Awesome-LLM-Apps. Safe by default; nothing enabled without explicit opt-in.",
+  "type": "module",
+  "bin": {
+    "mcp-orchestrator": "dist/index.js"
+  },
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "catalog": "tsx src/catalog/buildCatalog.ts"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "multi-agent",
+    "orchestration",
+    "cybersecurity",
+    "security",
+    "dynamic-tool-loading"
+  ],
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0",
+    "vitest": "5.1.2"
+  }
+}

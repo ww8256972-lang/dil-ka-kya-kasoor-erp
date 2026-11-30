@@ -1,0 +1,4 @@
+{
+  "$comment": "Optional extra agents (v1 ships first-party agents in code). Least-privilege allowedTools; deny-by-default.",
+  "agents": []
+}

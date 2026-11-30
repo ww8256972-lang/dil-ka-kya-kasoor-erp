@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+# generated / local runtime (not committed)
+catalog.json
+audit/
+config/servers.json
+config/policy.json

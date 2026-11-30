@@ -1,0 +1,34 @@
+{
+  "$comment": "Downstream MCP servers. NOTHING connects unless enabled:true. Security: version-pinned `command`, NO `npx -y`, per-server scoped env (only mapped keys + safe base; process env NOT inherited), ${VAR} read from your environment (fail-safe empty; put real values in gitignored .env), no secrets in this file. After enabling, add tool globs to policy allowedTools. A single bad server does not take down the orchestrator.",
+  "servers": [
+    {
+      "id": "example-fs-readonly",
+      "enabled": false,
+      "transport": "stdio",
+      "command": "node",
+      "args": ["/absolute/path/to/reviewed/filesystem-mcp/dist/index.js", "/absolute/path/to/approved-data"],
+      "env": {},
+      "allowedAgentIds": ["wci-utility"],
+      "note": "EXAMPLE. Version-pinned local entrypoint. Not `npx -y`. Read-only data root."
+    },
+    {
+      "id": "android-pt",
+      "enabled": false,
+      "transport": "stdio",
+      "command": "node",
+      "args": ["/absolute/path/to/android-pt-mcp/dist/index.js"],
+      "env": {},
+      "allowedAgentIds": ["wci-android-pt"],
+      "note": "EXAMPLE first-party Android PT MCP bridge. Authorized testing only; read-only static by default; no active testing without explicit per-action authorization."
+    },
+    {
+      "id": "example-github",
+      "enabled": false,
+      "transport": "stdio",
+      "command": "node",
+      "args": ["/absolute/path/to/reviewed/server-github/dist/index.js"],
+      "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}" },
+      "note": "EXAMPLE. Only GITHUB_TOKEN is passed to THIS child (scoped). Set real value in gitignored .env. Version-pinned; not npx -y."
+    }
+  ]
+}
