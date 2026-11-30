@@ -29,14 +29,42 @@ function auditPath(): string {
   return process.env.MCP_ORCHESTRATOR_AUDIT_LOG ?? join(process.cwd(), "audit", "audit.log.jsonl");
 }
 
+let lastPolicyFile: string | null = null;
+let lastPolicyOk = false;
+
 function loadPolicy(): ToolPolicy {
-  const p = process.env.MCP_ORCHESTRATOR_POLICY_FILE ?? join(configDir(), "policy.example.json");
-  try {
-    if (existsSync(p)) return { ...DEFAULT_POLICY, ...JSON.parse(readFileSync(p, "utf8")) };
-  } catch {
-    /* fall through to safe default */
+  // read config/policy.json if present; else policy.example.json; explicit env overrides. NOT silently reset on error.
+  const candidates = process.env.MCP_ORCHESTRATOR_POLICY_FILE
+    ? [process.env.MCP_ORCHESTRATOR_POLICY_FILE]
+    : [join(configDir(), "policy.json"), join(configDir(), "policy.example.json")];
+  for (const p of candidates) {
+    try {
+      if (!existsSync(p)) continue;
+      const parsed = JSON.parse(readFileSync(p, "utf8"));
+      lastPolicyFile = p;
+      lastPolicyOk = true;
+      // deep-merge nested dangerousTools; deny-by-default
+      return {
+        ...DEFAULT_POLICY,
+        ...parsed,
+        dangerousTools: { ...DEFAULT_POLICY.dangerousTools, ...(parsed.dangerousTools ?? {}) },
+        agentPolicies: parsed.agentPolicies ?? DEFAULT_POLICY.agentPolicies,
+        allowedTools: Array.isArray(parsed.allowedTools) ? parsed.allowedTools : DEFAULT_POLICY.allowedTools,
+        deniedTools: Array.isArray(parsed.deniedTools) ? parsed.deniedTools : DEFAULT_POLICY.deniedTools,
+        readOnlyDefault: typeof parsed.readOnlyDefault === "boolean" ? parsed.readOnlyDefault : DEFAULT_POLICY.readOnlyDefault,
+      };
+    } catch (err) {
+      lastPolicyFile = p;
+      lastPolicyOk = false;
+      console.error(`[mcp-orchestrator] policy file "${p}" malformed: ${err instanceof Error ? err.message : String(err)}; falling back to DENY-ALL`);
+    }
   }
-  return DEFAULT_POLICY; // deny-by-default
+  lastPolicyOk = false;
+  return DEFAULT_POLICY; // deny-by-default; nothing silently applied
+}
+
+export function policyStatus(): { policyFile: string | null; policyOk: boolean } {
+  return { policyFile: lastPolicyFile, policyOk: lastPolicyOk };
 }
 
 function loadCatalog(): CatalogEntry[] {

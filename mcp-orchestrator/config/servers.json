@@ -1,0 +1,19 @@
+{
+  "$comment": "CURATED allowlist (not bulk). Nothing enabled unless reviewed. Pinned LOCAL entrypoint; NO npx -y; NO shell; NO package-fetch; scoped env (no inherit-all; no secrets in argv; no ${SECRET}); read-only; no production writes; no active testing. NOT a verified-safe reputation claim; execution read-only verified once locally, runtime NOT TESTED.",
+  "servers": [
+    {
+      "id": "cyber-chef-mcp",
+      "enabled": true,
+      "transport": "stdio",
+      "command": "/data/user/0/ai.antigem/files/usr/bin/node",
+      "args": [
+        "/data/user/0/ai.antigem/files/home/Computer-institute-project-yahi-hai-asali-Google-ya-studio-wala/mcp-orchestrator/node_modules/@noorfatima123456/cyber-chef-mcp/bin/cyberchef-mcp.js"
+      ],
+      "env": {},
+      "allowedAgentIds": [
+        "wci-utility"
+      ],
+      "note": "curated reviewed pinned local read-only defensive; @noorfatima123456/cyber-chef-mcp@1.0.16 locked-dep pinned local node_modules bin; no npx -y; no shell; scoped empty env; read-only; NOT production; NOT active testing; NOT reputation-certified; runtime NOT TESTED"
+    }
+  ]
+}

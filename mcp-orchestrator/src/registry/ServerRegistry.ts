@@ -82,16 +82,38 @@ export function buildScopedEnv(
 export function resolveScopedEnv(cfg: ServerConfig, processEnv: NodeJS.ProcessEnv | Record<string, string | undefined>): Record<string, string> {
   const mapped: Record<string, string> = {};
   for (const [k, v] of Object.entries(cfg.env)) {
-    mapped[k] = interpolateEnv(v, processEnv, { required: false });
+    mapped[k] = interpolateEnv(v, processEnv, { required: true });
   }
   return buildScopedEnv(processEnv, mapped);
+}
+
+// commands that fetch+run remote/unpinned packages OR spawn arbitrary shells are banned.
+// Pinned local entrypoints only. (project hard rule: no `npx -y`; supply-chain.)
+const BANNED_COMMANDS = new Set([
+  "npx", "npx.cmd", "npx.exe", "pnpx", "pnpx.cmd", "bunx", "bunx.cmd",
+  "dlx", "npm", "npm.cmd", "npm.exe", "pnpm", "pnpm.cmd", "yarn", "yarn.cmd", "yarn.exe",
+  "sh", "bash", "zsh", "dash", "fish", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+]);
+const BANNED_ARGS = new Set(["-y", "--yes", "-yes", "--force"]);
+
+function assertSafeCommand(command: string, args: string[]): void {
+  const base = command.replace(/\\/g, "/").split("/").pop()!.toLowerCase();
+  if (BANNED_COMMANDS.has(base)) throw new Error(`banned spawn command "${command}" (no npx-y / no shell / no package-fetch; use pinned local entrypoint)`);
+  for (const a of args) {
+    if (BANNED_ARGS.has(a)) throw new Error(`banned arg "${a}" (no auto-confirm/force fetch; pinned local entrypoints only)`);
+    if (a.includes("${")) throw new Error(`arg contains \${...}; secrets/vars must go via scoped env, not argv: "${a}"`);
+  }
+  // npm exec / pnpm dlx / yarn dlx remote-pull
+  if (args[0] && (args[0] === "exec" || args[0] === "dlx")) throw new Error(`banned package-fetch invocation "${command} ${args[0]}"`);
 }
 
 export function defaultTransportFactory(processEnv: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): TransportFactory {
   return (cfg) => {
     if (cfg.transport === "memory") throw new Error("memory transport requires an injected TransportFactory");
     if (!cfg.command) throw new Error(`server "${cfg.id}" has no command`);
-    const args = cfg.args.map((a) => interpolateEnv(a, processEnv, { required: false }));
+    // pinned literal args; NO interpolation into argv (secrets must not appear in process list)
+    const args = [...cfg.args];
+    assertSafeCommand(cfg.command, args);
     return new StdioClientTransport({
       command: cfg.command,
       args,
@@ -125,6 +147,7 @@ export class ServerRegistry {
     const cfg = ServerConfigSchema.parse(cfgIn);
     if (!cfg.enabled) return;
     const sanitized = sanitizeId(cfg.id);
+    if (this.connections.has(sanitized)) throw new Error(`duplicate server id "${cfg.id}" -> canonical "${sanitized}"; refusing to overwrite existing connection`);
     const factory = makeTransport ?? defaultTransportFactory(this.opts.processEnv ?? process.env);
     const transport = await factory(cfg);
     const client = new Client({ name: `mcp-orchestrator/${sanitized}`, version: "0.1.0" }, { capabilities: {} });
@@ -139,6 +162,8 @@ export class ServerRegistry {
       readOnlyHint: (t.annotations as { readOnlyHint?: boolean } | undefined)?.readOnlyHint,
       destructiveHint: (t.annotations as { destructiveHint?: boolean } | undefined)?.destructiveHint,
     }));
+    // no overwrite; re-check just before set
+    if (this.connections.has(sanitized)) throw new Error(`server "${sanitized}" already connected`);
     this.connections.set(sanitized, { cfg, client, transport, tools });
     await this.audit({ type: "server.connect", ok: true, server: sanitized, detail: `${tools.length} tools` });
   }
@@ -148,13 +173,13 @@ export class ServerRegistry {
   }
 
   listServers(): { id: string; toolCount: number }[] {
-    return [...this.connections.values()].map((c) => ({ id: c.cfg.id, toolCount: c.tools.length }));
+    return [...this.connections.keys()].map((id) => ({ id, toolCount: this.connections.get(id)!.tools.length }));
   }
 
   async callTool(namespaced: string, args: Record<string, unknown> = {}, ctx: { agent: string }): Promise<CallToolResult> {
     const dot = namespaced.indexOf(".");
     if (dot === -1) return { ok: false, error: `tool "${namespaced}" must be namespaced as server.tool` };
-    const server = namespaced.slice(0, dot);
+    const server = sanitizeId(namespaced.slice(0, dot));
     const tool = namespaced.slice(dot + 1);
     const conn = this.connections.get(server);
     if (!conn) {

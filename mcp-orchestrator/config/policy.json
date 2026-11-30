@@ -1,0 +1,27 @@
+{
+  "$comment": "Deny-by-default. Curated read-only allowlist only. NOTE: readOnlyDefault=false because read-only cannot be inferred from name (verified scanner still needs explicit read-only list); dangerous blocked; explicit deny wins; require_approval fails closed. 'listed/verified once' != reputation-certified; runtime NOT TESTED.",
+  "readOnlyDefault": false,
+  "allowedTools": [
+    "cyber_chef_mcp.cyberchef_bake",
+    "cyber_chef_mcp.cyberchef_magic",
+    "cyber_chef_mcp.cyberchef_help",
+    "cyber_chef_mcp.cyberchef_from_base64",
+    "cyber_chef_mcp.cyberchef_to_base64",
+    "cyber_chef_mcp.cyberchef_from_hex",
+    "cyber_chef_mcp.cyberchef_to_hex",
+    "cyber_chef_mcp.cyberchef_url_decode",
+    "cyber_chef_mcp.cyberchef_url_encode",
+    "cyber_chef_mcp.cyberchef_rot13",
+    "cyber_chef_mcp.cyberchef_xor",
+    "cyber_chef_mcp.cyberchef_analyse_hash",
+    "cyber_chef_mcp.cyberchef_sha256",
+    "cyber_chef_mcp.cyberchef_entropy",
+    "cyber_chef_mcp.cyberchef_jwt_decode",
+    "cyber_chef_mcp.cyberchef_defang_url",
+    "cyber_chef_mcp.cyberchef_extract_entities",
+    "cyber_chef_mcp.cyberchef_strix_triage"
+  ],
+  "deniedTools": ["*execute*", "*shell*", "*delete*", "*drop*", "*write*", "*deploy*", "*send*", "*pay*", "*frida*", "*bypass*", "*probe*", "*firebase*"],
+  "dangerousTools": { "mode": "deny", "requireApproval": true },
+  "agentPolicies": {}
+}

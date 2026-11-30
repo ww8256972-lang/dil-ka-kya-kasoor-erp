@@ -7,6 +7,7 @@
  * allowlist and server set, behind a supervisor router.
  */
 import type { ToolPolicy } from "../security/policy.js";
+import { matchPattern } from "../security/policy.js";
 
 export type AgentKind = "cybersecurity" | "utility" | "first-party" | "mcp-backed";
 
@@ -56,19 +57,15 @@ export interface RunRequest {
 
 export type Dispatcher = (agent: Agent, call: ToolCall) => Promise<{ ok: boolean; content?: unknown; error?: string }>;
 
-function matchPattern(pattern: string, key: string): boolean {
-  if (pattern === "*") return true;
-  if (pattern === key) return true;
-  if (pattern.endsWith(".*")) {
-    const prefix = pattern.slice(0, -1);
-    return key.startsWith(prefix) || key === pattern.slice(0, -2);
-  }
-  return false;
+function canon(s: string): string {
+  return s.replace(/[^A-Za-z0-9_]/g, "_");
 }
 
 export function isAgentToolAllowed(agent: Agent, call: ToolCall): boolean {
-  const key = `${call.server}.${call.name}`;
-  if (!agent.servers.includes(call.server) && !agent.servers.includes("*")) return false;
+  const key = `${canon(call.server)}.${call.name}`;
+  const server = canon(call.server);
+  const servers = agent.servers.map(canon);
+  if (!servers.includes(server) && !servers.includes("*")) return false;
   return agent.allowedTools.some((p) => matchPattern(p, key));
 }
 

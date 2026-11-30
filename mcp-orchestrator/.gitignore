@@ -7,5 +7,3 @@ dist/
 # generated / local runtime (not committed)
 catalog.json
 audit/
-config/servers.json
-config/policy.json

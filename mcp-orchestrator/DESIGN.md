@@ -56,3 +56,27 @@ This task does **not** modify the Android app or any Android security code. The 
 ## Files
 
 `src/index.ts` CLI+stdio · `src/server.ts` MCP tools · `src/orchestrator/Orchestrator.ts` · `src/registry/ServerRegistry.ts` · `src/security/{policy,audit,secrets}.ts` · `src/catalog/{parseAwesomeLists,buildCatalog}.ts` · `src/firstparty/projectAgents.ts` · `config/*.example.json` · `test/*.test.ts`.
+
+## Multi-agent review + hardening (multi-agent-brainstorming; REVIEW.md)
+
+Step-1 review run with REAL reviewer subagents (Skeptic/Challenger, Constraint Guardian, User Advocate; no independent consensus; NOT TESTED; no active testing). **Arbiter verdict REVISE** (not blind approve; not reject): foundation sound BUT shipped artifacts/code paths violated safe-by-default; **REJECT** bulk-enable-unverified + dynamic runtime auto-enable+execute + `npx -y` + shell/fetch + `require_approval`=allow + name-only read-only + `allowedAgentIds` empty=any + listed≠verified-claims + sandbox/timeout/rollback claims. **APPROVED WITH CONDITIONS** secure curated + two-phase request-to-enable. User precedence: steps 2-4 instructed; unsafe variants not proceeded.
+
+### Hardening implemented (minimal; tests still green + added)
+- shared `matchPattern` full globs; canonical sanitized server id (key+pattern+agent+policy); reject dup/no overwrite; `listServers` canonical; `callTool` raw→canonical.
+- `require_approval` fail-closed; `isToolAllowed` try→deny; readOnlyDefault+dangerous-deny honestly applied.
+- `orchestrator_call_tool` known-agent + `isAgentToolAllowed` + `isError`; `orchestrator_run_task` `routed.ok` + half-param `isError`; accurate `DISPATCH` not read-only.
+- no `npx -y`/`npx`/`pnpx`/`bunx`/`npm exec`/`pnpm dlx`/shell spawn; pinned local; no `${...}` in argv; no `-y/--force`; command screening.
+- scoped env no inherit-all retained; `${VAR}` secret references **fail-closed**; secrets not in argv; no-secret logging + hash-chained audit + redaction.
+- `config/policy.json` read + example fallback + deep-merge + no silent reset; not ignore; `servers.json` malformed kept-running + surfaced.
+
+### Step2 curated (NOT bulk; verified one; NOT reputation-certified; runtime NOT TESTED)
+`config/servers.json`: single `enabled:true` `cyber-chef-mcp` -> pinned locked `@noorfatima123456/cyber-chef-mcp@1.0.16` local bin; no npx-y; no shell; scoped empty env; read-only; `allowedAgentIds:["wci-utility"]`. `config/policy.json` deny-default + explicit read-only allowlist + dangerous-deny + explicit deny. First-party read-only agents. **`readOnlyDefault:false` + explicit read-only list** (read-only can't be name-inferred). Only one verified locally; **CVE/dependency/secret-scanner verified-pinned-read-only NOT TESTED**. wci-utility extended with `cyber_chef_mcp` read-only.
+
+### Step3 `orchestrator_request_tool`
+search 5400 + risk + staged skeleton + listed-not-verified + readOnlyUnknown + pinnedUnknown + safeSpawnUnknown + runnableUnknown + approvalRequired + `approve` out-of-band + connected:false + executed:false + enabled:false + never auto-connect/execute + prompt-injection + audit.
+
+### Step4
+`CLIENT-CONNECTION.md` stdio snippet pinned `node dist/index.js serve` + scoped env + no-secret + `pnpm install/build` + `pnpm run catalog`. `catalog` CLI stub NOT used. 
+
+### Step5
+`pnpm typecheck`+`pnpm test`+`pnpm build`+stdio e2e (see REVIEW + final report). 

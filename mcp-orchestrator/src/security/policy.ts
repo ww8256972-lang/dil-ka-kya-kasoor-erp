@@ -47,14 +47,26 @@ function isReadOnly(tool: string): boolean {
   return classifyToolRisk(tool) === "low";
 }
 
-function matchPattern(pattern: string, key: string): boolean {
+/**
+ * Glob match. Supports: `*` (all), exact, `server.*`, `prefix*`, `*suffix`,
+ * `*contains*`, `server.tool`. Shared by allow + deny (single source of truth).
+ */
+function canon(s: string): string {
+  return s.replace(/[^A-Za-z0-9_.*]/g, "_");
+}
+
+export function matchPattern(patternIn: string, keyIn: string): boolean {
+  const pattern = canon(patternIn);
+  const key = canon(keyIn);
   if (pattern === "*") return true;
   if (pattern === key) return true;
-  if (pattern.endsWith(".*")) {
-    const prefix = pattern.slice(0, -1); // keep trailing dot
-    return key.startsWith(prefix) || key === pattern.slice(0, -2);
-  }
-  return false;
+  if (!pattern.includes("*")) return false;
+  const re = new RegExp("^" + pattern.split("*").map(escapeRe).join(".*") + "$");
+  return re.test(key);
+}
+
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function matchAny(patterns: string[] | undefined, key: string): boolean {
@@ -63,6 +75,14 @@ function matchAny(patterns: string[] | undefined, key: string): boolean {
 }
 
 export function isToolAllowed(policy: ToolPolicy, req: ToolRequest): boolean {
+  try {
+    return isToolAllowedInner(policy, req);
+  } catch {
+    return false; // malformed policy => deny
+  }
+}
+
+function isToolAllowedInner(policy: ToolPolicy, req: ToolRequest): boolean {
   const key = `${req.server}.${req.tool}`;
 
   // explicit deny wins (global + per-agent + wildcard)
@@ -84,7 +104,10 @@ export function isToolAllowed(policy: ToolPolicy, req: ToolRequest): boolean {
 
   // dangerous tools
   const risk = classifyToolRisk(req.tool);
-  if ((risk === "high" || risk === "critical") && policy.dangerousTools.mode === "deny") return false;
+  if (risk === "high" || risk === "critical") {
+    // "require_approval" FAILS CLOSED until an explicit approval is supplied
+    if (policy.dangerousTools.mode === "deny" || policy.dangerousTools.mode === "require_approval") return false;
+  }
 
   return true;
 }

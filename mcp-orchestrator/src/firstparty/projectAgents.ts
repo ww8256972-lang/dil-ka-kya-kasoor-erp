@@ -41,8 +41,9 @@ export const WCI_UTILITY_AGENT: Agent = {
   kind: "utility",
   description: "Project filesystem/search/git utilities scoped to the repo. Read-only by default; no destructive ops.",
   keywords: ["file", "read", "list", "search", "grep", "git", "rename", "utility", "docs", "repo"],
-  allowedTools: ["wci-utility.*"],
-  servers: ["wci-utility"],
+  // read-only; wci-utility + curated read-only defensive scanner (cyber_chef_mcp; verified no dangerous tools + pinned local)
+  allowedTools: ["wci-utility.*", "cyber_chef_mcp.*"],
+  servers: ["wci-utility", "cyber_chef_mcp"],
   safetyNotes: "Read-only by default; writes require explicit policy allow + are not dangerous-tool bypass.",
 };
 
