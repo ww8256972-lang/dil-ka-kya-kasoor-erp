@@ -989,19 +989,27 @@ class FirebaseAuthServiceProvider(
             val adminCtx = context ?: activityContext
             val preAdminChars = cleanPassword.toCharArray()
             val preAdminVerify = try {
-                AdminEncryptedCredentialStore.verifyAdminCredentialsInstant(
-                    context = adminCtx,
-                    rawUsername = cleanUsername,
-                    passwordChars = preAdminChars
-                )
+                // Cannot read keystore => cannot verify => NotConfigured; never open, never call network.
+                runCatching {
+                    AdminEncryptedCredentialStore.verifyAdminCredentialsInstant(
+                        context = adminCtx,
+                        rawUsername = cleanUsername,
+                        passwordChars = preAdminChars
+                    )
+                }.getOrElse { AdminEncryptedCredentialStore.AdminVerifyResult.NotConfigured }
             } finally {
                 Arrays.fill(preAdminChars, '\u0000')
             }
+            if (preAdminVerify is AdminEncryptedCredentialStore.AdminVerifyResult.NotConfigured) {
+                // No provisioned admin yet => First-Run Admin Setup, NOT generic network error.
+                throw FirstRunAdminSetupRequiredException(cleanUsername)
+            }
             if (preAdminVerify is AdminEncryptedCredentialStore.AdminVerifyResult.PasswordMismatch) {
-                throw SecurityException("Incorrect username or password.")
+                // Only actual password mismatch yields invalid-credentials, never "network error".
+                throw SecurityException("Invalid username or password.")
             }
             if (preAdminVerify is AdminEncryptedCredentialStore.AdminVerifyResult.UsernameNotMatched) {
-                throw SecurityException("Incorrect username or password.")
+                throw SecurityException("Invalid username or password.")
             }
             if (preAdminVerify is AdminEncryptedCredentialStore.AdminVerifyResult.Verified) {
                 val resolvedUid = currentFirebaseUser?.uid ?: "cred_$cleanUsername"
