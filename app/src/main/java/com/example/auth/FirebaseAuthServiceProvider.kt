@@ -1001,7 +1001,33 @@ class FirebaseAuthServiceProvider(
                 Arrays.fill(preAdminChars, '\u0000')
             }
             if (preAdminVerify is AdminEncryptedCredentialStore.AdminVerifyResult.NotConfigured) {
-                // No provisioned admin yet => First-Run Admin Setup, NOT generic network error.
+                // AdminEncryptedCredentialStore not provisioned; existing local admin cache may still verify offline.
+                val localAdmin = localCached
+                if (localAdmin != null && localAdmin.active && localAdmin.supportsRole(PortalRole.ADMIN)) {
+                    val localAdminPw = cleanPassword.toCharArray()
+                    val localAdminValid = try {
+                        Argon2CredentialHasher.verifyPasswordConstantTime(
+                            passwordChars = localAdminPw,
+                            storedEncodedHash = localAdmin.passwordHash,
+                            legacySaltHex = localAdmin.passwordSalt
+                        )
+                    } finally {
+                        Arrays.fill(localAdminPw, '\u0000')
+                    }
+                    if (!localAdminValid) {
+                        throw SecurityException("Invalid username or password.")
+                    }
+                    return@runCatching AuthenticatedPortalSession(
+                        firebaseUser = currentFirebaseUser,
+                        sessionUid = currentFirebaseUser?.uid ?: "cred_$cleanUsername",
+                        role = PortalRole.ADMIN,
+                        username = localAdmin.username,
+                        displayName = localAdmin.displayName.ifBlank { "Waqar Khan (Admin)" },
+                        linkedEntityId = localAdmin.linkedEntityId.ifBlank { "ADMIN_ROOT" },
+                        deviceFingerprint = deviceFp
+                    )
+                }
+                // No provisioned admin anywhere => First-Run Admin Setup, NOT generic network error.
                 throw FirstRunAdminSetupRequiredException(cleanUsername)
             }
             if (preAdminVerify is AdminEncryptedCredentialStore.AdminVerifyResult.PasswordMismatch) {
